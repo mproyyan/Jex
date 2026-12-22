@@ -149,6 +149,40 @@ export function isMyFeedUrl(url) {
   }
 }
 
+export function isUpworkOrChallengeUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw || raw.toLowerCase() === 'about:blank') return true;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'upwork.com' ||
+      host.endsWith('.upwork.com') ||
+      host === 'cloudflare.com' ||
+      host.endsWith('.cloudflare.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function addTrackedTabId(list, tabId) {
+  const ids = Array.isArray(list) ? list.filter((id) => Number.isInteger(id)) : [];
+  const result = [];
+  for (const id of ids) {
+    if (!result.includes(id)) result.push(id);
+  }
+  if (Number.isInteger(tabId) && !result.includes(tabId)) {
+    result.push(tabId);
+  }
+  return result;
+}
+
+export function removeTrackedTabId(list, tabId) {
+  if (!Array.isArray(list)) return [];
+  return list.filter((id) => Number.isInteger(id) && id !== tabId);
+}
+
 export function mergeSettings(partial) {
   const merged = { ...DEFAULT_SETTINGS, ...(partial || {}) };
   const interval = Number(merged.intervalMinutes);

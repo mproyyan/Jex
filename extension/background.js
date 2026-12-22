@@ -3,16 +3,19 @@ import {
   DEFAULT_SETTINGS,
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
+  addTrackedTabId,
   computeNextDelayMinutes,
   diffJobs,
   formatDurationShort,
   formatTimeHMS,
   getRetryDelaySeconds,
   isMyFeedUrl,
+  isUpworkOrChallengeUrl,
   isWithinPrimeTime,
   matchesFilters,
   mergeSettings,
   pruneSeenMap,
+  removeTrackedTabId,
   resolvePostedTimestamp
 } from './lib/logic.js';
 import {
@@ -48,6 +51,7 @@ const DEFAULT_STATE = {
   newJobIds: [],
   reusedTabId: null,
   lastFeedTabId: null,
+  challengeTabIds: [],
   consecutiveFailures: 0,
   consecutiveRedirects: 0,
   lastRedirectUrl: ''
@@ -231,7 +235,28 @@ async function closeOtherFeedTabs(keepTabId, previousTabId = null) {
   }
 
   if (idsToClose.size > 0) {
-    await chrome.tabs.remove(Array.from(idsToClose)).catch(() => { });
+    await Promise.allSettled(Array.from(idsToClose).map((id) => chrome.tabs.remove(id)));
+  }
+}
+
+async function closeChallengeTabs(keepTabId, challengeTabIds = []) {
+  const ids = Array.isArray(challengeTabIds) ? challengeTabIds : [];
+  const idsToClose = new Set();
+
+  for (const id of ids) {
+    if (id == null || id === keepTabId) continue;
+    try {
+      const tab = await chrome.tabs.get(id);
+      if (tab?.id != null && isUpworkOrChallengeUrl(tab.url)) {
+        idsToClose.add(tab.id);
+      }
+    } catch {
+      // Tab no longer exists
+    }
+  }
+
+  if (idsToClose.size > 0) {
+    await Promise.allSettled(Array.from(idsToClose).map((id) => chrome.tabs.remove(id)));
   }
 }
 
@@ -314,7 +339,7 @@ async function scrapeTab(tabId) {
         if (hasCloudflareFrame || challengeText) {
           return {
             status: 'challenge_detected',
-            message: 'Upwork menampilkan verifikasi keamanan / CAPTCHA. Challenge terdeteksi dan akan dicoba kembali melalui mekanisme retry otomatis.'
+            message: 'Upwork menampilkan verifikasi keamanan / CAPTCHA. Tab dibiarkan terbuka dan akan dicoba kembali melalui mekanisme retry otomatis.'
           };
         }
 
@@ -411,19 +436,23 @@ function getFailureCount(state) {
   return Number(state?.consecutiveFailures ?? state?.consecutiveRedirects ?? 0) || 0;
 }
 
-async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, settings }) {
+async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, isChallenge = false, tabId = null, settings }) {
   const curState = await getState();
   const nowDone = Date.now();
   const cleanUrl = String(detailUrl || '');
   const cleanReason = String(reason || 'HTML daftar job Upwork tidak ditemukan.');
+  const nextChallengeTabIds = isChallenge && tabId != null
+    ? addTrackedTabId(curState.challengeTabIds, tabId)
+    : (Array.isArray(curState.challengeTabIds) ? curState.challengeTabIds : []);
 
   if (!curState.isMonitoring) {
     await updateState({
       isChecking: false,
       checkingStartedAt: 0,
       lastCheckAt: nowDone,
-      status: isRedirect ? 'redirected' : 'error',
+      status: isChallenge ? 'challenge_detected' : (isRedirect ? 'redirected' : 'error'),
       lastRedirectUrl: cleanUrl,
+      challengeTabIds: nextChallengeTabIds,
       statusMessage: `${cleanReason} Aktifkan pemantauan untuk retry otomatis.`,
       lastNewCount: 0
     });
@@ -432,7 +461,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
       skipDefaultReschedule: false,
       response: {
         ok: false,
-        status: isRedirect ? 'redirected' : 'error',
+        status: isChallenge ? 'challenge_detected' : (isRedirect ? 'redirected' : 'error'),
         error: cleanReason,
         url: cleanUrl
       }
@@ -454,6 +483,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
       consecutiveFailures: nextFailures,
       consecutiveRedirects: isRedirect ? nextFailures : 0,
       lastRedirectUrl: cleanUrl,
+      challengeTabIds: nextChallengeTabIds,
       statusMessage: `${stopMsg} Laporan dikirim ke Telegram.`,
       lastNewCount: 0
     });
@@ -501,7 +531,9 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
 
   const delaySeconds = getRetryDelaySeconds(nextFailures);
   const delayLabel = formatDurationShort(delaySeconds);
-  const retryMsg = `Gagal (${nextFailures}/${MAX_RETRY_FAILURES}): ${cleanReason} Buka tab baru lagi dalam ${delayLabel}...`;
+  const retryMsg = isChallenge
+    ? `Gagal (${nextFailures}/${MAX_RETRY_FAILURES}): ${cleanReason} Tab challenge dibiarkan terbuka; buka tab baru lagi dalam ${delayLabel}...`
+    : `Gagal (${nextFailures}/${MAX_RETRY_FAILURES}): ${cleanReason} Buka tab baru lagi dalam ${delayLabel}...`;
 
   await updateState({
     isChecking: false,
@@ -511,6 +543,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
     consecutiveFailures: nextFailures,
     consecutiveRedirects: isRedirect ? nextFailures : 0,
     lastRedirectUrl: cleanUrl,
+    challengeTabIds: nextChallengeTabIds,
     statusMessage: retryMsg,
     lastNewCount: 0
   });
@@ -521,7 +554,9 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
       `Alasan: ${cleanReason}`,
       cleanUrl ? `URL: ${cleanUrl}` : null,
       `Waktu: ${formatTimeHMS(nowDone)}`,
-      `Tindakan: Akan coba buka tab baru lagi dalam ${delayLabel}.`
+      isChallenge
+        ? `Tindakan: Tab challenge dibiarkan terbuka dan akan coba buka tab baru lagi dalam ${delayLabel}.`
+        : `Tindakan: Akan coba buka tab baru lagi dalam ${delayLabel}.`
     ].filter(Boolean);
 
     await sendTelegramSystemNotice(
@@ -534,7 +569,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   }
 
   return {
-    shouldCloseTab: true,
+    shouldCloseTab: !isChallenge,
     skipDefaultReschedule: true,
     response: {
       ok: false,
@@ -581,8 +616,12 @@ async function runCheck({ manual = false } = {}) {
   const tabMode = settings.tabMode || 'replace';
   const prevFailures = getFailureCount(state);
 
+  const trackedChallengeIds = Array.isArray(state.challengeTabIds) ? state.challengeTabIds : [];
+
   try {
-    const forceNewTab = prevFailures > 0;
+    const forceNewTab =
+      prevFailures > 0 ||
+      (state.reusedTabId != null && trackedChallengeIds.includes(state.reusedTabId));
     const tabInfo = await openOrReuseFeedTab(settings, state, { forceNewTab });
     openedTabId = tabInfo.tabId;
     shouldCloseTab = tabMode === 'autoClose' && tabInfo.created;
@@ -610,6 +649,8 @@ async function runCheck({ manual = false } = {}) {
         reason,
         detailUrl: scrapeResult.url || '',
         isRedirect: false,
+        isChallenge,
+        tabId: openedTabId,
         settings
       });
 
@@ -633,11 +674,11 @@ async function runCheck({ manual = false } = {}) {
       return outcome.response;
     }
 
-    if (tabMode === 'replace') {
-      await closeOtherFeedTabs(openedTabId, state.lastFeedTabId);
-    }
-
     const currentState = await getState();
+    await closeChallengeTabs(openedTabId, currentState.challengeTabIds);
+    if (tabMode === 'replace') {
+      await closeOtherFeedTabs(openedTabId, currentState.lastFeedTabId);
+    }
     const scrapedAt = Date.now();
     const hadPreviousFailures = getFailureCount(currentState) > 0;
     const prevFailureCount = getFailureCount(currentState);
@@ -721,6 +762,7 @@ async function runCheck({ manual = false } = {}) {
       consecutiveFailures: 0,
       consecutiveRedirects: 0,
       lastRedirectUrl: '',
+      challengeTabIds: [],
       ...(tabMode === 'replace' ? { lastFeedTabId: openedTabId } : {})
     });
 
@@ -833,6 +875,9 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   const patch = {};
   if (state.reusedTabId === tabId) patch.reusedTabId = null;
   if (state.lastFeedTabId === tabId) patch.lastFeedTabId = null;
+  if (Array.isArray(state.challengeTabIds) && state.challengeTabIds.includes(tabId)) {
+    patch.challengeTabIds = removeTrackedTabId(state.challengeTabIds, tabId);
+  }
   if (Object.keys(patch).length > 0) {
     await updateState(patch);
   }

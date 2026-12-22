@@ -4,6 +4,7 @@ import {
   MAX_REDIRECT_RETRIES,
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
+  addTrackedTabId,
   computeNextDelayMinutes,
   decodeUpworkSnowflakeMs,
   diffJobs,
@@ -12,11 +13,13 @@ import {
   getRedirectRetryDelaySeconds,
   getRetryDelaySeconds,
   isMyFeedUrl,
+  isUpworkOrChallengeUrl,
   isWithinPrimeTime,
   matchesFilters,
   mergeSettings,
   parsePostedRelativeMs,
   pruneSeenMap,
+  removeTrackedTabId,
   resolvePostedTimestamp
 } from '../extension/lib/logic.js';
 
@@ -243,5 +246,28 @@ assert.equal(formatDurationShort(20), '20 detik');
 assert.equal(formatDurationShort(60), '1 menit');
 assert.equal(formatDurationShort(120), '2 menit');
 assert.equal(formatDurationShort(170), '2 menit 50 detik');
+
+// 11. Challenge tab tracking & URL safety helpers
+assert.equal(isUpworkOrChallengeUrl('https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1'), true);
+assert.equal(isUpworkOrChallengeUrl('https://upwork.com/ab/account-security/login'), true);
+assert.equal(isUpworkOrChallengeUrl('https://challenges.cloudflare.com/cdn-cgi/challenge-platform'), true);
+assert.equal(isUpworkOrChallengeUrl('https://cloudflare.com/'), true);
+assert.equal(isUpworkOrChallengeUrl('about:blank'), true);
+assert.equal(isUpworkOrChallengeUrl(''), true);
+assert.equal(isUpworkOrChallengeUrl('https://google.com'), false);
+assert.equal(isUpworkOrChallengeUrl('https://evil-upwork.com'), false);
+assert.equal(isUpworkOrChallengeUrl('not-a-url'), false);
+
+assert.deepEqual(addTrackedTabId([], 10), [10]);
+assert.deepEqual(addTrackedTabId([10, 20], 10), [10, 20]);
+assert.deepEqual(addTrackedTabId([10, 20, 20, 'x', null], 30), [10, 20, 30]);
+assert.deepEqual(addTrackedTabId([10], null), [10]);
+assert.deepEqual(addTrackedTabId(null, undefined), []);
+assert.deepEqual(addTrackedTabId([10], 10.5), [10]);
+
+assert.deepEqual(removeTrackedTabId([10, 20, 30], 20), [10, 30]);
+assert.deepEqual(removeTrackedTabId([10, 20], 99), [10, 20]);
+assert.deepEqual(removeTrackedTabId([], 10), []);
+assert.deepEqual(removeTrackedTabId(null, 10), []);
 
 console.log('ALL logic tests passed!');
