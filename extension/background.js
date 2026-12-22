@@ -226,7 +226,7 @@ async function closeOtherFeedTabs(keepTabId, previousTabId = null) {
   }
 
   if (idsToClose.size > 0) {
-    await chrome.tabs.remove(Array.from(idsToClose)).catch(() => {});
+    await chrome.tabs.remove(Array.from(idsToClose)).catch(() => { });
   }
 }
 
@@ -305,12 +305,14 @@ async function scrapeTab(tabId) {
           bodyText.includes('verify you are human') ||
           bodyText.includes('checking your browser');
 
+
         if (hasCloudflareFrame || challengeText) {
           return {
             status: 'challenge_detected',
-            message: 'Upwork menampilkan verifikasi keamanan / CAPTCHA. Pemantauan dihentikan sementara — buka tab Upwork secara manual untuk menyelesaikannya.'
+            message: 'Upwork menampilkan verifikasi keamanan / CAPTCHA. Challenge terdeteksi dan akan dicoba kembali melalui mekanisme retry otomatis.'
           };
         }
+
 
         return null;
       }
@@ -466,17 +468,17 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
         settings.telegramBotToken,
         settings.telegramChatId,
         UPWORK_FEED_URL
-      ).catch(() => {});
+      ).catch(() => { });
     }
     if (settings.notifyDesktop) {
       await showSystemDesktopNotification(
         `🛑 Upwork Feed Radar Dihentikan (${nextFailures}/${MAX_RETRY_FAILURES})`,
         cleanReason,
         cleanUrl || UPWORK_FEED_URL
-      ).catch(() => {});
+      ).catch(() => { });
     }
     if (settings.notifySound) {
-      await playAlertSound().catch(() => {});
+      await playAlertSound().catch(() => { });
     }
 
     return {
@@ -523,7 +525,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
       settings.telegramBotToken,
       settings.telegramChatId,
       UPWORK_FEED_URL
-    ).catch(() => {});
+    ).catch(() => { });
   }
 
   return {
@@ -583,60 +585,35 @@ async function runCheck({ manual = false } = {}) {
     const scrapeResult = await scrapeTab(openedTabId);
 
     if (!scrapeResult.ok) {
-      if (scrapeResult.status === 'challenge_detected') {
-        skipDefaultReschedule = true;
-        shouldCloseTab = false;
-        await chrome.alarms.clear(ALARM_NAME);
-        const nowDone = Date.now();
-        await updateState({
-          isMonitoring: false,
-          isChecking: false,
-          checkingStartedAt: 0,
-          nextCheckAt: null,
-          lastCheckAt: nowDone,
-          status: 'challenge_detected',
-          statusMessage: scrapeResult.message || 'Verifikasi keamanan terdeteksi. Pemantauan dihentikan sementara.',
-          lastNewCount: 0
-        });
-        if (settings.telegramBotToken && settings.telegramChatId) {
-          await sendTelegramSystemNotice(
-            '⚠️ Upwork Verifikasi Keamanan / CAPTCHA',
-            [
-              'Upwork menampilkan halaman verifikasi keamanan / CAPTCHA.',
-              `Waktu: ${formatTimeHMS(nowDone)}`,
-              'Pemantauan dihentikan sementara — silakan selesaikan manual di browser lalu klik Mulai lagi.'
-            ],
-            settings.telegramBotToken,
-            settings.telegramChatId,
-            UPWORK_FEED_URL
-          ).catch(() => {});
-        }
-        if (settings.notifyDesktop) {
-          await showSystemDesktopNotification(
-            '⚠️ Verifikasi Keamanan Upwork',
-            'Pemantauan dihentikan sementara. Selesaikan verifikasi manual di tab Upwork.',
-            UPWORK_FEED_URL
-          ).catch(() => {});
-        }
-        return { ok: false, status: 'challenge_detected', error: scrapeResult.message };
-      }
-
+      const isChallenge = scrapeResult.status === 'challenge_detected';
       const isRedirect = scrapeResult.status === 'redirected';
       const shortUrl = summarizeShortUrl(scrapeResult.url);
-      const reason = isRedirect
-        ? `Ter-redirect ke ${shortUrl} (halaman bukan My Feed).`
-        : (scrapeResult.message || 'Elemen HTML job ([data-test="job-tile"]) tidak ditemukan di halaman.');
+
+      let reason;
+
+      if (isChallenge) {
+        reason = `Cloudflare Challenge terdeteksi: ${scrapeResult.message || 'Upwork meminta verifikasi keamanan.'
+          }`;
+      } else if (isRedirect) {
+        reason = `Ter-redirect ke ${shortUrl} (halaman bukan My Feed).`;
+      } else {
+        reason = scrapeResult.message ||
+          'Elemen HTML job ([data-test="job-tile"]) tidak ditemukan di halaman.';
+      }
 
       const outcome = await handleCheckFailure({
         reason,
         detailUrl: scrapeResult.url || '',
-        isRedirect,
+        isRedirect: false,
         settings
       });
+
       shouldCloseTab = outcome.shouldCloseTab && openedTabId != null;
       skipDefaultReschedule = outcome.skipDefaultReschedule;
+
       return outcome.response;
     }
+
 
     const rawScrapedJobs = Array.isArray(scrapeResult.jobs) ? scrapeResult.jobs : [];
     if (rawScrapedJobs.length === 0) {
@@ -721,7 +698,7 @@ async function runCheck({ manual = false } = {}) {
         settings.telegramBotToken,
         settings.telegramChatId,
         UPWORK_FEED_URL
-      ).catch(() => {});
+      ).catch(() => { });
     }
 
     await updateState({
@@ -772,7 +749,7 @@ async function runCheck({ manual = false } = {}) {
     return outcome.response;
   } finally {
     if (shouldCloseTab && openedTabId != null) {
-      chrome.tabs.remove(openedTabId).catch(() => {});
+      chrome.tabs.remove(openedTabId).catch(() => { });
     }
     const latestState = await getState();
     if (!skipDefaultReschedule && latestState.isMonitoring) {
@@ -840,7 +817,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.notifications.onClicked.addListener(async (notificationId) => {
   const url = await consumeNotificationUrl(notificationId);
-  await chrome.notifications.clear(notificationId).catch(() => {});
+  await chrome.notifications.clear(notificationId).catch(() => { });
   if (url) {
     await chrome.tabs.create({ url, active: true });
   }
