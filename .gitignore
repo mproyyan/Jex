@@ -1,0 +1,17 @@
+# Personal Upwork feed snapshot (contains private account data)
+example.html
+
+# Docker Chromium profile / session data
+chrome-config/
+
+# Packaged archives
+*.zip
+
+# Dependencies & env
+node_modules/
+.env
+.env.*
+
+# macOS / OS metadata
+.DS_Store
+Thumbs.db

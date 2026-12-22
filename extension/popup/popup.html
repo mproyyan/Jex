@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Upwork Feed Radar</title>
+    <link rel="stylesheet" href="popup.css">
+  </head>
+  <body>
+    <div class="app">
+      <header class="header">
+        <div class="brand">
+          <img src="../icons/icon48.png" alt="Logo" class="brand-logo">
+          <div class="brand-text">
+            <h1>Upwork Feed Radar</h1>
+            <span id="statusPill" class="status-pill status-idle">Standby</span>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="checkNowBtn" class="btn btn-secondary btn-sm" type="button" title="Cek sekarang">
+            Cek
+          </button>
+          <button id="toggleMonitorBtn" class="btn btn-primary btn-sm" type="button">
+            Mulai
+          </button>
+        </div>
+      </header>
+
+      <section class="meta-strip">
+        <div class="meta-item">
+          <span class="meta-label">Terakhir</span>
+          <strong id="lastCheckText">—</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">Berikutnya</span>
+          <strong id="nextCheckText">—</strong>
+        </div>
+        <div class="meta-item">
+          <span class="meta-label">Terlacak</span>
+          <strong id="seenCountText">0 job</strong>
+        </div>
+      </section>
+
+      <div id="statusBanner" class="banner banner-info">Siap memantau Upwork My Feed.</div>
+
+      <nav class="tabs">
+        <button id="tabFeed" class="tab-btn active" type="button">
+          Job Feed <span id="tabNewBadge" class="tab-badge hidden">0</span>
+        </button>
+        <button id="tabSettings" class="tab-btn" type="button">Pengaturan</button>
+      </nav>
+
+      <main id="panelFeed" class="panel active">
+        <div class="feed-toolbar">
+          <div class="filter-chips">
+            <button id="filterAllBtn" class="chip active" type="button">Semua</button>
+            <button id="filterNewBtn" class="chip" type="button">Baru (0)</button>
+          </div>
+          <div class="toolbar-right">
+            <button id="openFeedBtn" class="link-btn" type="button">Buka Upwork</button>
+            <button id="markReadBtn" class="link-btn" type="button">Tandai Dibaca</button>
+          </div>
+        </div>
+
+        <div id="jobList" class="job-list"></div>
+      </main>
+
+      <main id="panelSettings" class="panel">
+        <form id="settingsForm" class="settings-form">
+          <fieldset class="card-group">
+            <legend>Jadwal &amp; Cara Cek</legend>
+            <div class="row-2">
+              <label class="field">
+                <span>Interval (menit)</span>
+                <input id="intervalMinutes" type="number" min="1" max="60" step="1" required>
+              </label>
+              <label class="field checkbox-inline mt-auto">
+                <input id="jitterEnabled" type="checkbox">
+                <span>Jeda acak (+5–25 dtk)</span>
+              </label>
+            </div>
+
+            <div class="radio-group">
+              <label class="radio-option">
+                <input id="modeReplace" name="tabMode" type="radio" value="replace">
+                <span>Buka tab baru, cek, lalu tutup tab My Feed lama (sisakan 1)</span>
+              </label>
+              <label class="radio-option">
+                <input id="modeAutoClose" name="tabMode" type="radio" value="autoClose">
+                <span>Buka tab background lalu tutup otomatis</span>
+              </label>
+              <label class="radio-option">
+                <input id="modeReuseTab" name="tabMode" type="radio" value="reuse">
+                <span>Gunakan 1 tab khusus &amp; reload berkala</span>
+              </label>
+            </div>
+
+            <label class="field checkbox-inline">
+              <input id="primeTimeEnabled" type="checkbox">
+              <span>Batasi hanya saat jam Prime Time</span>
+            </label>
+            <div id="primeTimeFields" class="row-2 hidden">
+              <label class="field">
+                <span>Mulai</span>
+                <input id="primeTimeStart" type="time">
+              </label>
+              <label class="field">
+                <span>Selesai</span>
+                <input id="primeTimeEnd" type="time">
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="card-group">
+            <legend>Filter Job</legend>
+            <label class="field">
+              <span>Keyword Wajib (pisahkan koma)</span>
+              <input id="includeKeywords" type="text" placeholder="mis: react, node.js, laravel">
+            </label>
+            <label class="field">
+              <span>Keyword Kecuali (pisahkan koma)</span>
+              <input id="excludeKeywords" type="text" placeholder="mis: wordpress, unpaid, internship">
+            </label>
+            <div class="row-2">
+              <label class="field checkbox-inline">
+                <input id="paymentVerifiedOnly" type="checkbox">
+                <span>Payment Verified saja</span>
+              </label>
+              <label class="field checkbox-inline">
+                <input id="skipApplied" type="checkbox">
+                <span>Lewati yang sudah Applied</span>
+              </label>
+            </div>
+          </fieldset>
+
+          <fieldset class="card-group">
+            <legend>Notifikasi</legend>
+            <div class="row-between">
+              <label class="field checkbox-inline">
+                <input id="notifyDesktop" type="checkbox">
+                <span>Notifikasi Desktop Chrome</span>
+              </label>
+            </div>
+            <div class="row-between">
+              <label class="field checkbox-inline">
+                <input id="notifySound" type="checkbox">
+                <span>Suara Alert</span>
+              </label>
+              <button id="testSoundBtn" class="btn btn-tertiary btn-xs" type="button">Test Suara</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <label class="field">
+              <span>Telegram Bot Token (opsional)</span>
+              <input id="telegramBotToken" type="password" placeholder="123456:ABC-DEF..." autocomplete="off">
+            </label>
+            <div class="row-end-btn">
+              <label class="field flex-1">
+                <span>Telegram Chat ID</span>
+                <input id="telegramChatId" type="text" placeholder="mis: 987654321">
+              </label>
+              <button id="testTelegramBtn" class="btn btn-tertiary btn-xs mt-auto" type="button">Test Telegram</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="row-end-btn">
+              <label class="field flex-1">
+                <span>Discord / Custom Webhook URL (opsional)</span>
+                <input id="webhookUrl" type="url" placeholder="https://discord.com/api/webhooks/...">
+              </label>
+              <button id="testWebhookBtn" class="btn btn-tertiary btn-xs mt-auto" type="button">Test Webhook</button>
+            </div>
+          </fieldset>
+
+          <div id="settingsFeedback" class="feedback hidden"></div>
+
+          <div class="settings-footer">
+            <button id="resetSeenBtn" class="btn btn-danger-outline btn-sm" type="button">Reset Riwayat</button>
+            <button id="saveSettingsBtn" class="btn btn-primary btn-sm" type="submit">Simpan Pengaturan</button>
+          </div>
+        </form>
+      </main>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -1,0 +1,983 @@
+import {
+  DEFAULT_MAX_SEEN,
+  DEFAULT_SETTINGS,
+  MAX_RETRY_FAILURES,
+  UPWORK_FEED_URL,
+  computeNextDelayMinutes,
+  diffJobs,
+  formatDurationShort,
+  formatTimeHMS,
+  getRetryDelaySeconds,
+  isMyFeedUrl,
+  isWithinPrimeTime,
+  matchesFilters,
+  mergeSettings,
+  pruneSeenMap,
+  resolvePostedTimestamp
+} from './lib/logic.js';
+import {
+  consumeNotificationUrl,
+  dispatchAlerts,
+  playAlertSound,
+  sendTelegramAlert,
+  sendTelegramSystemNotice,
+  sendWebhookAlert,
+  showSystemDesktopNotification
+} from './lib/notifier.js';
+
+const ALARM_NAME = 'upwork-feed-check';
+const STATE_KEY = 'radarState';
+const SETTINGS_KEY = 'radarSettings';
+const STALE_CHECK_MS = 45_000;
+const TAB_LOAD_TIMEOUT_MS = 25_000;
+const MAX_STORED_LATEST_JOBS = 50;
+
+const DEFAULT_STATE = {
+  isMonitoring: false,
+  isChecking: false,
+  checkingStartedAt: 0,
+  status: 'idle', // idle | monitoring | checking | outside_prime_time | retrying | retry_limit | redirected | redirect_limit | auth_required | challenge_detected | error
+  statusMessage: 'Siap memantau Upwork My Feed.',
+  lastCheckAt: null,
+  nextCheckAt: null,
+  lastNewCount: 0,
+  unreadCount: 0,
+  totalScrapedLastRun: 0,
+  seenJobIds: {},
+  latestJobs: [],
+  newJobIds: [],
+  reusedTabId: null,
+  lastFeedTabId: null,
+  consecutiveFailures: 0,
+  consecutiveRedirects: 0,
+  lastRedirectUrl: ''
+};
+
+async function getSettings() {
+  const data = await chrome.storage.local.get(SETTINGS_KEY);
+  return mergeSettings(data[SETTINGS_KEY]);
+}
+
+async function saveSettings(partial) {
+  const current = await getSettings();
+  const next = mergeSettings({ ...current, ...(partial || {}) });
+  await chrome.storage.local.set({ [SETTINGS_KEY]: next });
+  return next;
+}
+
+async function getState() {
+  const data = await chrome.storage.local.get(STATE_KEY);
+  return { ...DEFAULT_STATE, ...(data[STATE_KEY] || {}) };
+}
+
+async function updateState(patch) {
+  const current = await getState();
+  const next = { ...current, ...(patch || {}) };
+  await chrome.storage.local.set({ [STATE_KEY]: next });
+  await updateBadge(next);
+  return next;
+}
+
+async function updateBadge(state) {
+  try {
+    if (state.status === 'retry_limit' || state.status === 'redirect_limit' || state.status === 'error') {
+      await chrome.action.setBadgeText({ text: '!' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#dc2626' });
+      return;
+    }
+
+    if (
+      state.status === 'auth_required' ||
+      state.status === 'challenge_detected' ||
+      state.status === 'retrying' ||
+      state.status === 'redirected'
+    ) {
+      await chrome.action.setBadgeText({ text: '!' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#e67e22' });
+      return;
+    }
+
+    if (state.unreadCount > 0) {
+      const label = state.unreadCount > 99 ? '99+' : String(state.unreadCount);
+      await chrome.action.setBadgeText({ text: label });
+      await chrome.action.setBadgeBackgroundColor({ color: '#14a800' });
+      return;
+    }
+
+    if (state.isMonitoring) {
+      await chrome.action.setBadgeText({ text: 'ON' });
+      await chrome.action.setBadgeBackgroundColor({ color: '#108a00' });
+      return;
+    }
+
+    await chrome.action.setBadgeText({ text: '' });
+  } catch {
+    // Ignore badge errors during lifecycle transitions
+  }
+}
+
+async function scheduleNextAlarm(settings) {
+  await chrome.alarms.clear(ALARM_NAME);
+  const delayMinutes = computeNextDelayMinutes(settings);
+  const nextCheckAt = Date.now() + Math.round(delayMinutes * 60_000);
+  await chrome.alarms.create(ALARM_NAME, { delayInMinutes: delayMinutes });
+  await updateState({ nextCheckAt });
+  return nextCheckAt;
+}
+
+async function scheduleAlarmAfterSeconds(delaySeconds) {
+  await chrome.alarms.clear(ALARM_NAME);
+  const safeSeconds = Math.max(10, Math.round(Number(delaySeconds) || 20));
+  const nextCheckAt = Date.now() + safeSeconds * 1000;
+  await chrome.alarms.create(ALARM_NAME, { delayInMinutes: safeSeconds / 60 });
+  await updateState({ nextCheckAt });
+  return nextCheckAt;
+}
+
+function summarizeShortUrl(url) {
+  if (!url) return 'halaman lain';
+  try {
+    const parsed = new URL(String(url));
+    const full = `${parsed.hostname}${parsed.pathname}`;
+    return full.length > 60 ? `${full.slice(0, 57)}…` : full;
+  } catch {
+    const raw = String(url);
+    return raw.length > 60 ? `${raw.slice(0, 57)}…` : raw;
+  }
+}
+
+function waitForTabComplete(tabId, timeoutMs = TAB_LOAD_TIMEOUT_MS) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      chrome.tabs.onUpdated.removeListener(onUpdated);
+      chrome.tabs.onRemoved.removeListener(onRemoved);
+    };
+
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const onUpdated = (updatedTabId, changeInfo) => {
+      if (updatedTabId === tabId && changeInfo.status === 'complete') {
+        finish();
+      }
+    };
+
+    const onRemoved = (removedTabId) => {
+      if (removedTabId === tabId) {
+        finish(new Error('Tab pemantau ditutup sebelum selesai memuat.'));
+      }
+    };
+
+    const timer = setTimeout(() => {
+      finish(new Error('Waktu tunggu pemuatan halaman Upwork habis (timeout).'));
+    }, timeoutMs);
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs.onRemoved.addListener(onRemoved);
+
+    chrome.tabs.get(tabId).then((tab) => {
+      if (tab?.status === 'complete') {
+        finish();
+      }
+    }).catch((err) => finish(err));
+  });
+}
+
+function isLoginRedirectUrl(url) {
+  const lower = String(url || '').toLowerCase();
+  return (
+    lower.includes('upwork.com/ab/account-security/login') ||
+    lower.includes('upwork.com/login') ||
+    lower.includes('upwork.com/account-security')
+  );
+}
+
+async function closeOtherFeedTabs(keepTabId, previousTabId = null) {
+  const idsToClose = new Set();
+
+  try {
+    const feedTabs = await chrome.tabs.query({ url: 'https://www.upwork.com/nx/s/find-work/my-feed*' });
+    for (const tab of feedTabs) {
+      if (tab.id != null && tab.id !== keepTabId && isMyFeedUrl(tab.url)) {
+        idsToClose.add(tab.id);
+      }
+    }
+  } catch {
+    // Ignore query errors
+  }
+
+  if (previousTabId != null && previousTabId !== keepTabId) {
+    try {
+      const prevTab = await chrome.tabs.get(previousTabId);
+      if (prevTab?.id != null && (isMyFeedUrl(prevTab.url) || isLoginRedirectUrl(prevTab.url))) {
+        idsToClose.add(prevTab.id);
+      }
+    } catch {
+      // Previous tab no longer exists
+    }
+  }
+
+  if (idsToClose.size > 0) {
+    await chrome.tabs.remove(Array.from(idsToClose)).catch(() => {});
+  }
+}
+
+async function openOrReuseFeedTab(settings, state, { forceNewTab = false } = {}) {
+  if (!forceNewTab && settings.tabMode === 'reuse' && state.reusedTabId != null) {
+    try {
+      const existing = await chrome.tabs.get(state.reusedTabId);
+      if (existing?.id != null) {
+        const loadPromise = waitForTabComplete(existing.id, TAB_LOAD_TIMEOUT_MS);
+        const targetUrl = String(existing.url || '').startsWith(UPWORK_FEED_URL);
+        if (targetUrl) {
+          await chrome.tabs.reload(existing.id, { bypassCache: false });
+        } else {
+          await chrome.tabs.update(existing.id, { url: UPWORK_FEED_URL, active: false });
+        }
+        await loadPromise;
+        return { tabId: existing.id, created: false };
+      }
+    } catch {
+      // Tab no longer exists; fall through and create a new one
+    }
+  }
+
+  const createdTab = await chrome.tabs.create({ url: UPWORK_FEED_URL, active: false });
+  await waitForTabComplete(createdTab.id, TAB_LOAD_TIMEOUT_MS);
+  if (settings.tabMode === 'reuse') {
+    await updateState({ reusedTabId: createdTab.id });
+  }
+  return { tabId: createdTab.id, created: true };
+}
+
+async function scrapeTab(tabId) {
+  const loadedTab = await chrome.tabs.get(tabId);
+  const loadedUrl = String(loadedTab?.url || '');
+  if (!loadedUrl.startsWith('https://www.upwork.com/')) {
+    return {
+      ok: false,
+      status: 'redirected',
+      url: loadedUrl,
+      message: 'Halaman ter-redirect ke luar Upwork My Feed.',
+      jobs: []
+    };
+  }
+
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['lib/parser.js']
+  });
+
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    func: async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const maxWaitMs = 18_000;
+      const pollMs = 500;
+      const started = Date.now();
+      let gaveSpaGrace = false;
+
+      function isOnMyFeed() {
+        return (
+          String(location.hostname || '').toLowerCase() === 'www.upwork.com' &&
+          /^\/nx\/s\/find-work\/my-feed\/?$/i.test(String(location.pathname || ''))
+        );
+      }
+
+      function detectChallenge() {
+        const title = String(document.title || '').toLowerCase();
+        const bodyText = String(document.body?.innerText || '').slice(0, 2000).toLowerCase();
+
+        const hasCloudflareFrame = Boolean(
+          document.querySelector('iframe[src*="challenges.cloudflare.com"], #challenge-running, #cf-challenge-running, .cf-turnstile')
+        );
+        const challengeText =
+          title.includes('just a moment') ||
+          title.includes('attention required') ||
+          bodyText.includes('verify you are human') ||
+          bodyText.includes('checking your browser');
+
+        if (hasCloudflareFrame || challengeText) {
+          return {
+            status: 'challenge_detected',
+            message: 'Upwork menampilkan verifikasi keamanan / CAPTCHA. Pemantauan dihentikan sementara — buka tab Upwork secara manual untuk menyelesaikannya.'
+          };
+        }
+
+        return null;
+      }
+
+      while (Date.now() - started < maxWaitMs) {
+        const challenge = detectChallenge();
+        if (challenge) {
+          return { ok: false, ...challenge, url: location.href, jobs: [] };
+        }
+
+        if (!isOnMyFeed()) {
+          if (!gaveSpaGrace) {
+            gaveSpaGrace = true;
+            await wait(1500);
+            const postGraceChallenge = detectChallenge();
+            if (postGraceChallenge) {
+              return { ok: false, ...postGraceChallenge, url: location.href, jobs: [] };
+            }
+          }
+          if (!isOnMyFeed()) {
+            return {
+              ok: false,
+              status: 'redirected',
+              url: location.href,
+              message: 'Halaman ter-redirect dan tidak berada di My Feed.',
+              jobs: []
+            };
+          }
+        }
+
+        const tiles = document.querySelectorAll('[data-test="job-tile"]');
+        if (tiles.length > 0) {
+          await wait(600);
+          const challengeAfterWait = detectChallenge();
+          if (challengeAfterWait) {
+            return { ok: false, ...challengeAfterWait, url: location.href, jobs: [] };
+          }
+          if (!isOnMyFeed()) {
+            return {
+              ok: false,
+              status: 'redirected',
+              url: location.href,
+              message: 'Halaman ter-redirect dan tidak berada di My Feed.',
+              jobs: []
+            };
+          }
+          const parser = globalThis.UpworkFeedParser;
+          if (!parser || typeof parser.extractJobsFromDocument !== 'function') {
+            return { ok: false, status: 'error', message: 'Parser Upwork tidak berhasil dimuat.', jobs: [] };
+          }
+          const jobs = parser.extractJobsFromDocument(document);
+          return { ok: true, status: 'ok', url: location.href, jobs };
+        }
+
+        await wait(pollMs);
+      }
+
+      const finalChallenge = detectChallenge();
+      if (finalChallenge) {
+        return { ok: false, ...finalChallenge, url: location.href, jobs: [] };
+      }
+
+      if (!isOnMyFeed()) {
+        return {
+          ok: false,
+          status: 'redirected',
+          url: location.href,
+          message: 'Halaman ter-redirect dan tidak berada di My Feed.',
+          jobs: []
+        };
+      }
+
+      return {
+        ok: false,
+        status: 'error',
+        message: 'Tidak menemukan elemen job ([data-test="job-tile"]) di halaman My Feed setelah menunggu 18 detik.',
+        url: location.href,
+        jobs: []
+      };
+    }
+  });
+
+  const payload = results?.[0]?.result;
+  if (!payload) {
+    return { ok: false, status: 'error', message: 'Gagal mengeksekusi script pembaca halaman.', jobs: [] };
+  }
+  return payload;
+}
+
+function getFailureCount(state) {
+  return Number(state?.consecutiveFailures ?? state?.consecutiveRedirects ?? 0) || 0;
+}
+
+async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, settings }) {
+  const curState = await getState();
+  const nowDone = Date.now();
+  const cleanUrl = String(detailUrl || '');
+  const cleanReason = String(reason || 'HTML daftar job Upwork tidak ditemukan.');
+
+  if (!curState.isMonitoring) {
+    await updateState({
+      isChecking: false,
+      checkingStartedAt: 0,
+      lastCheckAt: nowDone,
+      status: isRedirect ? 'redirected' : 'error',
+      lastRedirectUrl: cleanUrl,
+      statusMessage: `${cleanReason} Aktifkan pemantauan untuk retry otomatis.`,
+      lastNewCount: 0
+    });
+    return {
+      shouldCloseTab: false,
+      skipDefaultReschedule: false,
+      response: {
+        ok: false,
+        status: isRedirect ? 'redirected' : 'error',
+        error: cleanReason,
+        url: cleanUrl
+      }
+    };
+  }
+
+  const nextFailures = getFailureCount(curState) + 1;
+
+  if (nextFailures >= MAX_RETRY_FAILURES) {
+    await chrome.alarms.clear(ALARM_NAME);
+    const stopMsg = `Dihentikan otomatis setelah gagal ${nextFailures}/${MAX_RETRY_FAILURES}x berturut-turut: ${cleanReason}`;
+    await updateState({
+      isMonitoring: false,
+      isChecking: false,
+      checkingStartedAt: 0,
+      nextCheckAt: null,
+      lastCheckAt: nowDone,
+      status: 'retry_limit',
+      consecutiveFailures: nextFailures,
+      consecutiveRedirects: isRedirect ? nextFailures : 0,
+      lastRedirectUrl: cleanUrl,
+      statusMessage: `${stopMsg} Laporan dikirim ke Telegram.`,
+      lastNewCount: 0
+    });
+
+    const noticeLines = [
+      `Alasan: ${cleanReason}`,
+      cleanUrl ? `URL: ${cleanUrl}` : null,
+      `Waktu: ${formatTimeHMS(nowDone)}`,
+      `Percobaan: ${nextFailures}/${MAX_RETRY_FAILURES}`,
+      'Status: Pemantauan otomatis DIMATIKAN. Tab terakhir dibiarkan terbuka untuk pengecekan manual.'
+    ].filter(Boolean);
+
+    if (settings.telegramBotToken && settings.telegramChatId) {
+      await sendTelegramSystemNotice(
+        `🛑 Upwork Feed Radar Dihentikan (Gagal ${nextFailures}/${MAX_RETRY_FAILURES})`,
+        noticeLines,
+        settings.telegramBotToken,
+        settings.telegramChatId,
+        UPWORK_FEED_URL
+      ).catch(() => {});
+    }
+    if (settings.notifyDesktop) {
+      await showSystemDesktopNotification(
+        `🛑 Upwork Feed Radar Dihentikan (${nextFailures}/${MAX_RETRY_FAILURES})`,
+        cleanReason,
+        cleanUrl || UPWORK_FEED_URL
+      ).catch(() => {});
+    }
+    if (settings.notifySound) {
+      await playAlertSound().catch(() => {});
+    }
+
+    return {
+      shouldCloseTab: false,
+      skipDefaultReschedule: true,
+      response: {
+        ok: false,
+        status: 'retry_limit',
+        error: stopMsg,
+        failures: nextFailures,
+        url: cleanUrl
+      }
+    };
+  }
+
+  const delaySeconds = getRetryDelaySeconds(nextFailures);
+  const delayLabel = formatDurationShort(delaySeconds);
+  const retryMsg = `Gagal (${nextFailures}/${MAX_RETRY_FAILURES}): ${cleanReason} Buka tab baru lagi dalam ${delayLabel}...`;
+
+  await updateState({
+    isChecking: false,
+    checkingStartedAt: 0,
+    lastCheckAt: nowDone,
+    status: 'retrying',
+    consecutiveFailures: nextFailures,
+    consecutiveRedirects: isRedirect ? nextFailures : 0,
+    lastRedirectUrl: cleanUrl,
+    statusMessage: retryMsg,
+    lastNewCount: 0
+  });
+  await scheduleAlarmAfterSeconds(delaySeconds);
+
+  if (settings.telegramBotToken && settings.telegramChatId) {
+    const attemptLines = [
+      `Alasan: ${cleanReason}`,
+      cleanUrl ? `URL: ${cleanUrl}` : null,
+      `Waktu: ${formatTimeHMS(nowDone)}`,
+      `Tindakan: Akan coba buka tab baru lagi dalam ${delayLabel}.`
+    ].filter(Boolean);
+
+    await sendTelegramSystemNotice(
+      `⚠️ Gagal Cek Upwork Feed (Percobaan ${nextFailures}/${MAX_RETRY_FAILURES})`,
+      attemptLines,
+      settings.telegramBotToken,
+      settings.telegramChatId,
+      UPWORK_FEED_URL
+    ).catch(() => {});
+  }
+
+  return {
+    shouldCloseTab: true,
+    skipDefaultReschedule: true,
+    response: {
+      ok: false,
+      status: 'retrying',
+      error: cleanReason,
+      retryInSeconds: delaySeconds,
+      failures: nextFailures,
+      url: cleanUrl
+    }
+  };
+}
+
+async function runCheck({ manual = false } = {}) {
+  const settings = await getSettings();
+  const state = await getState();
+  const now = Date.now();
+
+  if (state.isChecking && now - (state.checkingStartedAt || 0) < STALE_CHECK_MS) {
+    return { ok: false, skipped: true, reason: 'Pengecekan sedang berlangsung.' };
+  }
+
+  if (!manual && !isWithinPrimeTime(new Date(now), settings)) {
+    await updateState({
+      status: 'outside_prime_time',
+      statusMessage: `Di luar jam prime time (${settings.primeTimeStart}–${settings.primeTimeEnd}). Menunggu jadwal berikutnya.`,
+      lastCheckAt: now
+    });
+    if (state.isMonitoring) {
+      await scheduleNextAlarm(settings);
+    }
+    return { ok: true, skipped: true, reason: 'outside_prime_time' };
+  }
+
+  await updateState({
+    isChecking: true,
+    checkingStartedAt: now,
+    status: 'checking',
+    statusMessage: 'Membuka & membaca Upwork My Feed...'
+  });
+
+  let openedTabId = null;
+  let shouldCloseTab = false;
+  let skipDefaultReschedule = false;
+  const tabMode = settings.tabMode || 'replace';
+  const prevFailures = getFailureCount(state);
+
+  try {
+    const forceNewTab = prevFailures > 0;
+    const tabInfo = await openOrReuseFeedTab(settings, state, { forceNewTab });
+    openedTabId = tabInfo.tabId;
+    shouldCloseTab = tabMode === 'autoClose' && tabInfo.created;
+
+    const scrapeResult = await scrapeTab(openedTabId);
+
+    if (!scrapeResult.ok) {
+      if (scrapeResult.status === 'challenge_detected') {
+        skipDefaultReschedule = true;
+        shouldCloseTab = false;
+        await chrome.alarms.clear(ALARM_NAME);
+        const nowDone = Date.now();
+        await updateState({
+          isMonitoring: false,
+          isChecking: false,
+          checkingStartedAt: 0,
+          nextCheckAt: null,
+          lastCheckAt: nowDone,
+          status: 'challenge_detected',
+          statusMessage: scrapeResult.message || 'Verifikasi keamanan terdeteksi. Pemantauan dihentikan sementara.',
+          lastNewCount: 0
+        });
+        if (settings.telegramBotToken && settings.telegramChatId) {
+          await sendTelegramSystemNotice(
+            '⚠️ Upwork Verifikasi Keamanan / CAPTCHA',
+            [
+              'Upwork menampilkan halaman verifikasi keamanan / CAPTCHA.',
+              `Waktu: ${formatTimeHMS(nowDone)}`,
+              'Pemantauan dihentikan sementara — silakan selesaikan manual di browser lalu klik Mulai lagi.'
+            ],
+            settings.telegramBotToken,
+            settings.telegramChatId,
+            UPWORK_FEED_URL
+          ).catch(() => {});
+        }
+        if (settings.notifyDesktop) {
+          await showSystemDesktopNotification(
+            '⚠️ Verifikasi Keamanan Upwork',
+            'Pemantauan dihentikan sementara. Selesaikan verifikasi manual di tab Upwork.',
+            UPWORK_FEED_URL
+          ).catch(() => {});
+        }
+        return { ok: false, status: 'challenge_detected', error: scrapeResult.message };
+      }
+
+      const isRedirect = scrapeResult.status === 'redirected';
+      const shortUrl = summarizeShortUrl(scrapeResult.url);
+      const reason = isRedirect
+        ? `Ter-redirect ke ${shortUrl} (halaman bukan My Feed).`
+        : (scrapeResult.message || 'Elemen HTML job ([data-test="job-tile"]) tidak ditemukan di halaman.');
+
+      const outcome = await handleCheckFailure({
+        reason,
+        detailUrl: scrapeResult.url || '',
+        isRedirect,
+        settings
+      });
+      shouldCloseTab = outcome.shouldCloseTab && openedTabId != null;
+      skipDefaultReschedule = outcome.skipDefaultReschedule;
+      return outcome.response;
+    }
+
+    const rawScrapedJobs = Array.isArray(scrapeResult.jobs) ? scrapeResult.jobs : [];
+    if (rawScrapedJobs.length === 0) {
+      const outcome = await handleCheckFailure({
+        reason: 'Elemen HTML job ([data-test="job-tile"]) tidak ditemukan atau kosong.',
+        detailUrl: scrapeResult.url || '',
+        isRedirect: false,
+        settings
+      });
+      shouldCloseTab = outcome.shouldCloseTab && openedTabId != null;
+      skipDefaultReschedule = outcome.skipDefaultReschedule;
+      return outcome.response;
+    }
+
+    if (tabMode === 'replace') {
+      await closeOtherFeedTabs(openedTabId, state.lastFeedTabId);
+    }
+
+    const currentState = await getState();
+    const scrapedAt = Date.now();
+    const hadPreviousFailures = getFailureCount(currentState) > 0;
+    const prevFailureCount = getFailureCount(currentState);
+    const prevDetectedMap = new Map(
+      (currentState.latestJobs || []).filter((j) => j?.id && j?.detectedAt).map((j) => [j.id, j.detectedAt])
+    );
+    const scrapedJobs = rawScrapedJobs.map((job) => {
+      const { postedAt, postedAtExact } = resolvePostedTimestamp(job, scrapedAt);
+      return {
+        ...job,
+        postedAt,
+        postedAtExact,
+        detectedAt: prevDetectedMap.get(job.id) || scrapedAt
+      };
+    });
+
+    const isBaseline = Object.keys(currentState.seenJobIds || {}).length === 0;
+    const { newJobs: rawNewJobs, nextSeen, wasBaseline } = diffJobs(
+      scrapedJobs,
+      currentState.seenJobIds,
+      isBaseline,
+      scrapedAt
+    );
+
+    const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
+    const filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
+    const newIdSet = new Set(filteredNewJobs.map((j) => j.id));
+
+    const prevNewIds = new Set(currentState.newJobIds || []);
+    const mergedNewIds = Array.from(new Set([...newIdSet, ...prevNewIds])).slice(0, 100);
+
+    const scrapedMap = new Map(scrapedJobs.map((j) => [j.id, j]));
+    const updatedLatest = [
+      ...scrapedJobs,
+      ...(currentState.latestJobs || []).filter((old) => !scrapedMap.has(old.id))
+    ].slice(0, MAX_STORED_LATEST_JOBS);
+
+    let alertResults = null;
+    if (filteredNewJobs.length > 0) {
+      alertResults = await dispatchAlerts(filteredNewJobs, settings);
+    }
+
+    const nextUnread = wasBaseline ? 0 : (currentState.unreadCount || 0) + filteredNewJobs.length;
+    let statusMessage;
+    if (wasBaseline) {
+      statusMessage = `Baseline disimpan (${scrapedJobs.length} job). Notifikasi aktif mulai pengecekan berikutnya.`;
+    } else if (filteredNewJobs.length > 0) {
+      statusMessage = `Ditemukan ${filteredNewJobs.length} job baru yang cocok!`;
+    } else if (rawNewJobs.length > 0) {
+      statusMessage = `${rawNewJobs.length} job baru terlewati oleh filter.`;
+    } else {
+      statusMessage = `Tidak ada job baru (${scrapedJobs.length} job diperiksa).`;
+    }
+
+    if (hadPreviousFailures && settings.telegramBotToken && settings.telegramChatId) {
+      await sendTelegramSystemNotice(
+        '✅ Upwork Feed Radar Pulih',
+        [
+          `Berhasil membaca Upwork My Feed setelah ${prevFailureCount}x gagal sebelumnya.`,
+          `Job terbaca: ${scrapedJobs.length}`,
+          `Waktu: ${formatTimeHMS(scrapedAt)}`
+        ],
+        settings.telegramBotToken,
+        settings.telegramChatId,
+        UPWORK_FEED_URL
+      ).catch(() => {});
+    }
+
+    await updateState({
+      isChecking: false,
+      checkingStartedAt: 0,
+      lastCheckAt: Date.now(),
+      status: currentState.isMonitoring ? 'monitoring' : 'idle',
+      statusMessage,
+      lastNewCount: filteredNewJobs.length,
+      unreadCount: nextUnread,
+      totalScrapedLastRun: scrapedJobs.length,
+      seenJobIds: prunedSeen,
+      latestJobs: updatedLatest,
+      newJobIds: mergedNewIds,
+      consecutiveFailures: 0,
+      consecutiveRedirects: 0,
+      lastRedirectUrl: '',
+      ...(tabMode === 'replace' ? { lastFeedTabId: openedTabId } : {})
+    });
+
+    return {
+      ok: true,
+      wasBaseline,
+      scrapedCount: scrapedJobs.length,
+      newCount: filteredNewJobs.length,
+      skippedByFilter: rawNewJobs.length - filteredNewJobs.length,
+      alertResults
+    };
+  } catch (err) {
+    const message = String(err?.message || err || 'Terjadi kesalahan tidak diketahui.');
+    let detailUrl = '';
+    if (openedTabId != null) {
+      try {
+        const t = await chrome.tabs.get(openedTabId);
+        detailUrl = String(t?.url || '');
+      } catch {
+        // Tab already gone
+      }
+    }
+    const outcome = await handleCheckFailure({
+      reason: message,
+      detailUrl,
+      isRedirect: false,
+      settings
+    });
+    shouldCloseTab = outcome.shouldCloseTab && openedTabId != null;
+    skipDefaultReschedule = outcome.skipDefaultReschedule;
+    return outcome.response;
+  } finally {
+    if (shouldCloseTab && openedTabId != null) {
+      chrome.tabs.remove(openedTabId).catch(() => {});
+    }
+    const latestState = await getState();
+    if (!skipDefaultReschedule && latestState.isMonitoring) {
+      await scheduleNextAlarm(settings);
+    }
+  }
+}
+
+async function startMonitoring() {
+  const settings = await getSettings();
+  await updateState({
+    isMonitoring: true,
+    status: 'monitoring',
+    consecutiveFailures: 0,
+    consecutiveRedirects: 0,
+    lastRedirectUrl: '',
+    statusMessage: `Pemantauan aktif setiap ${settings.intervalMinutes} menit.`
+  });
+  const checkPromise = runCheck({ manual: true });
+  // runCheck already schedules next alarm in finally when isMonitoring is true
+  return await checkPromise;
+}
+
+async function stopMonitoring() {
+  await chrome.alarms.clear(ALARM_NAME);
+  await updateState({
+    isMonitoring: false,
+    isChecking: false,
+    checkingStartedAt: 0,
+    nextCheckAt: null,
+    consecutiveFailures: 0,
+    consecutiveRedirects: 0,
+    lastRedirectUrl: '',
+    status: 'idle',
+    statusMessage: 'Pemantauan dijeda (Standby).'
+  });
+  return { ok: true };
+}
+
+chrome.runtime.onInstalled.addListener(async () => {
+  const data = await chrome.storage.local.get([SETTINGS_KEY, STATE_KEY]);
+  if (!data[SETTINGS_KEY]) {
+    await chrome.storage.local.set({ [SETTINGS_KEY]: DEFAULT_SETTINGS });
+  }
+  const state = { ...DEFAULT_STATE, ...(data[STATE_KEY] || {}) };
+  await chrome.storage.local.set({ [STATE_KEY]: state });
+  await updateBadge(state);
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  const state = await getState();
+  const settings = await getSettings();
+  await updateBadge(state);
+  if (state.isMonitoring) {
+    await scheduleNextAlarm(settings);
+  }
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name !== ALARM_NAME) return;
+  const state = await getState();
+  if (!state.isMonitoring) return;
+  await runCheck({ manual: false });
+});
+
+chrome.notifications.onClicked.addListener(async (notificationId) => {
+  const url = await consumeNotificationUrl(notificationId);
+  await chrome.notifications.clear(notificationId).catch(() => {});
+  if (url) {
+    await chrome.tabs.create({ url, active: true });
+  }
+});
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const state = await getState();
+  const patch = {};
+  if (state.reusedTabId === tabId) patch.reusedTabId = null;
+  if (state.lastFeedTabId === tabId) patch.lastFeedTabId = null;
+  if (Object.keys(patch).length > 0) {
+    await updateState(patch);
+  }
+});
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  const type = message?.type;
+
+  const handle = async () => {
+    switch (type) {
+      case 'GET_STATE': {
+        const [state, settings] = await Promise.all([getState(), getSettings()]);
+        return {
+          ok: true,
+          state: {
+            ...state,
+            seenCount: Object.keys(state.seenJobIds || {}).length
+          },
+          settings
+        };
+      }
+
+      case 'START_MONITORING': {
+        const result = await startMonitoring();
+        const [state, settings] = await Promise.all([getState(), getSettings()]);
+        return { ok: true, result, state: { ...state, seenCount: Object.keys(state.seenJobIds || {}).length }, settings };
+      }
+
+      case 'STOP_MONITORING': {
+        await stopMonitoring();
+        const [state, settings] = await Promise.all([getState(), getSettings()]);
+        return { ok: true, state: { ...state, seenCount: Object.keys(state.seenJobIds || {}).length }, settings };
+      }
+
+      case 'CHECK_NOW': {
+        const result = await runCheck({ manual: true });
+        const [state, settings] = await Promise.all([getState(), getSettings()]);
+        return { ok: result.ok !== false, result, state: { ...state, seenCount: Object.keys(state.seenJobIds || {}).length }, settings };
+      }
+
+      case 'SAVE_SETTINGS': {
+        const saved = await saveSettings(message.settings || {});
+        const state = await getState();
+        if (state.isMonitoring) {
+          await scheduleNextAlarm(saved);
+        }
+        const nextState = await getState();
+        return { ok: true, settings: saved, state: { ...nextState, seenCount: Object.keys(nextState.seenJobIds || {}).length } };
+      }
+
+      case 'MARK_ALL_READ': {
+        const nextState = await updateState({ unreadCount: 0, newJobIds: [] });
+        return { ok: true, state: { ...nextState, seenCount: Object.keys(nextState.seenJobIds || {}).length } };
+      }
+
+      case 'RESET_SEEN': {
+        const nextState = await updateState({
+          seenJobIds: {},
+          latestJobs: [],
+          newJobIds: [],
+          unreadCount: 0,
+          lastNewCount: 0,
+          totalScrapedLastRun: 0,
+          statusMessage: 'Riwayat job direset. Pengecekan berikutnya akan menjadi baseline baru.'
+        });
+        return { ok: true, state: { ...nextState, seenCount: 0 } };
+      }
+
+      case 'TEST_SOUND': {
+        return await playAlertSound();
+      }
+
+      case 'TEST_TELEGRAM': {
+        const token = message.telegramBotToken ?? (await getSettings()).telegramBotToken;
+        const chatId = message.telegramChatId ?? (await getSettings()).telegramChatId;
+        const nowTs = Date.now();
+        const sample = [{
+          id: 'test-telegram',
+          title: 'Test Notifikasi — Upwork Feed Radar',
+          url: UPWORK_FEED_URL,
+          budget: 'Hourly: $45-$70',
+          experienceLevel: 'Expert',
+          estTime: 'Est. Time: 3 to 6 months',
+          hoursPerWeek: '30+ hrs/week',
+          proposalsTier: 'Fewer than 5',
+          proposalCount: 2,
+          postedText: 'Posted just now',
+          postedAt: nowTs,
+          postedAtExact: true,
+          detectedAt: nowTs,
+          paymentVerified: true,
+          clientRating: '5.0',
+          clientLocation: 'Indonesia',
+          skills: ['JavaScript', 'Node.js', 'React', 'TypeScript', 'Chrome Extension', 'REST API'],
+          description: 'Ini adalah contoh pesan notifikasi detail dari ekstensi Upwork Feed Radar. Jika pesan ini tampil rapi dengan tombol Buka Job di bawah, berarti integrasi Telegram sudah siap digunakan!',
+          isHiringNow: true
+        }];
+        return await sendTelegramAlert(sample, token, chatId);
+      }
+
+      case 'TEST_WEBHOOK': {
+        const url = message.webhookUrl ?? (await getSettings()).webhookUrl;
+        const sample = [{
+          id: 'test-webhook',
+          title: 'Test Notifikasi — Upwork Feed Radar',
+          url: UPWORK_FEED_URL,
+          budget: 'Fixed-price: $1,200',
+          experienceLevel: 'Intermediate',
+          proposalsTier: 'Fewer than 5',
+          postedText: 'Posted just now',
+          description: 'Ini adalah pesan uji coba dari ekstensi Upwork Feed Radar.',
+          paymentVerified: true,
+          clientRating: '4.9',
+          clientLocation: 'United States',
+          skills: ['Node.js', 'React', 'TypeScript'],
+          isHiringNow: false
+        }];
+        return await sendWebhookAlert(sample, url);
+      }
+
+      default:
+        return { ok: false, error: `Unknown message type: ${type}` };
+    }
+  };
+
+  handle()
+    .then((res) => sendResponse(res))
+    .catch((err) => sendResponse({ ok: false, error: String(err?.message || err) }));
+  return true;
+});
