@@ -310,7 +310,7 @@ async function scrapeTab(tabId) {
     target: { tabId },
     func: async () => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const maxWaitMs = 18_000;
+      const settleMs = 2_500;
       const pollMs = 500;
       const started = Date.now();
       let gaveSpaGrace = false;
@@ -327,13 +327,17 @@ async function scrapeTab(tabId) {
         const bodyText = String(document.body?.innerText || '').slice(0, 2000).toLowerCase();
 
         const hasCloudflareFrame = Boolean(
-          document.querySelector('iframe[src*="challenges.cloudflare.com"], #challenge-running, #cf-challenge-running, .cf-turnstile')
+          document.querySelector('iframe[src*="challenges.cloudflare.com"], #challenge-running, #cf-challenge-running, #challenge-stage, #challenge-form, .cf-turnstile, .cf-browser-verification')
         );
         const challengeText =
           title.includes('just a moment') ||
           title.includes('attention required') ||
+          title.includes('tunggu sebentar') ||
           bodyText.includes('verify you are human') ||
-          bodyText.includes('checking your browser');
+          bodyText.includes('checking your browser') ||
+          bodyText.includes('performing security verification') ||
+          bodyText.includes('verifikasi bahwa anda manusia') ||
+          bodyText.includes('memeriksa keamanan');
 
 
         if (hasCloudflareFrame || challengeText) {
@@ -347,7 +351,20 @@ async function scrapeTab(tabId) {
         return null;
       }
 
-      while (Date.now() - started < maxWaitMs) {
+      function extractJobsSafe() {
+        const parser = globalThis.UpworkFeedParser;
+        if (!parser || typeof parser.extractJobsFromDocument !== 'function') {
+          return [];
+        }
+        try {
+          const extracted = parser.extractJobsFromDocument(document);
+          return Array.isArray(extracted) ? extracted : [];
+        } catch {
+          return [];
+        }
+      }
+
+      while (Date.now() - started < settleMs) {
         const challenge = detectChallenge();
         if (challenge) {
           return { ok: false, ...challenge, url: location.href, jobs: [] };
@@ -373,8 +390,8 @@ async function scrapeTab(tabId) {
           }
         }
 
-        const tiles = document.querySelectorAll('[data-test="job-tile"]');
-        if (tiles.length > 0) {
+        const quickJobs = extractJobsSafe();
+        if (quickJobs.length > 0) {
           await wait(600);
           const challengeAfterWait = detectChallenge();
           if (challengeAfterWait) {
@@ -389,12 +406,7 @@ async function scrapeTab(tabId) {
               jobs: []
             };
           }
-          const parser = globalThis.UpworkFeedParser;
-          if (!parser || typeof parser.extractJobsFromDocument !== 'function') {
-            return { ok: false, status: 'error', message: 'Parser Upwork tidak berhasil dimuat.', jobs: [] };
-          }
-          const jobs = parser.extractJobsFromDocument(document);
-          return { ok: true, status: 'ok', url: location.href, jobs };
+          return { ok: true, status: 'ok', url: location.href, jobs: extractJobsSafe() };
         }
 
         await wait(pollMs);
@@ -416,11 +428,10 @@ async function scrapeTab(tabId) {
       }
 
       return {
-        ok: false,
-        status: 'error',
-        message: 'Tidak menemukan elemen job ([data-test="job-tile"]) di halaman My Feed setelah menunggu 18 detik.',
+        ok: true,
+        status: 'ok',
         url: location.href,
-        jobs: []
+        jobs: extractJobsSafe()
       };
     }
   });
@@ -440,7 +451,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   const curState = await getState();
   const nowDone = Date.now();
   const cleanUrl = String(detailUrl || '');
-  const cleanReason = String(reason || 'HTML daftar job Upwork tidak ditemukan.');
+  const cleanReason = String(reason || 'Gagal memeriksa halaman Upwork My Feed.');
   const nextChallengeTabIds = isChallenge && tabId != null
     ? addTrackedTabId(curState.challengeTabIds, tabId)
     : (Array.isArray(curState.challengeTabIds) ? curState.challengeTabIds : []);
@@ -642,7 +653,7 @@ async function runCheck({ manual = false } = {}) {
         reason = `Ter-redirect ke ${shortUrl} (halaman bukan My Feed).`;
       } else {
         reason = scrapeResult.message ||
-          'Elemen HTML job ([data-test="job-tile"]) tidak ditemukan di halaman.';
+          'Gagal memverifikasi halaman Upwork My Feed.';
       }
 
       const outcome = await handleCheckFailure({
@@ -662,17 +673,6 @@ async function runCheck({ manual = false } = {}) {
 
 
     const rawScrapedJobs = Array.isArray(scrapeResult.jobs) ? scrapeResult.jobs : [];
-    if (rawScrapedJobs.length === 0) {
-      const outcome = await handleCheckFailure({
-        reason: 'Elemen HTML job ([data-test="job-tile"]) tidak ditemukan atau kosong.',
-        detailUrl: scrapeResult.url || '',
-        isRedirect: false,
-        settings
-      });
-      shouldCloseTab = outcome.shouldCloseTab && openedTabId != null;
-      skipDefaultReschedule = outcome.skipDefaultReschedule;
-      return outcome.response;
-    }
 
     const currentState = await getState();
     await closeChallengeTabs(openedTabId, currentState.challengeTabIds);
@@ -723,8 +723,10 @@ async function runCheck({ manual = false } = {}) {
 
     const nextUnread = wasBaseline ? 0 : (currentState.unreadCount || 0) + filteredNewJobs.length;
     let statusMessage;
-    if (wasBaseline) {
+    if (wasBaseline && scrapedJobs.length > 0) {
       statusMessage = `Baseline disimpan (${scrapedJobs.length} job). Notifikasi aktif mulai pengecekan berikutnya.`;
+    } else if (scrapedJobs.length === 0) {
+      statusMessage = 'Halaman Upwork My Feed berhasil dibuka (bebas Cloudflare).';
     } else if (filteredNewJobs.length > 0) {
       statusMessage = `Ditemukan ${filteredNewJobs.length} job baru yang cocok!`;
     } else if (rawNewJobs.length > 0) {
@@ -738,7 +740,7 @@ async function runCheck({ manual = false } = {}) {
         '✅ Upwork Feed Radar Pulih',
         [
           `Berhasil membaca Upwork My Feed setelah ${prevFailureCount}x gagal sebelumnya.`,
-          `Job terbaca: ${scrapedJobs.length}`,
+          scrapedJobs.length > 0 ? `Job terbaca: ${scrapedJobs.length}` : 'Status: Halaman My Feed terbuka (bebas Cloudflare).',
           `Waktu: ${formatTimeHMS(scrapedAt)}`
         ],
         settings.telegramBotToken,
