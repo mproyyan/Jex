@@ -1,4 +1,4 @@
-export const UPWORK_FEED_URL = 'https://www.upwork.com/nx/s/find-work/my-feed';
+export const UPWORK_FEED_URL = 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1';
 export const DEFAULT_MAX_SEEN = 500;
 export const UPWORK_SNOWFLAKE_EPOCH_MS = 1288834974657n;
 export const MAX_REDIRECT_RETRIES = 10;
@@ -142,7 +142,7 @@ export function isMyFeedUrl(url) {
     const parsed = new URL(String(url));
     return (
       parsed.hostname.toLowerCase() === 'www.upwork.com' &&
-      /^\/nx\/s\/find-work\/my-feed\/?$/i.test(parsed.pathname)
+      /^\/nx\/(?:s\/)?find-work\/my-feed\/?$/i.test(parsed.pathname)
     );
   } catch {
     return false;

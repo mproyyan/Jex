@@ -1,4 +1,4 @@
-const UPWORK_FEED_URL = 'https://www.upwork.com/nx/s/find-work/my-feed';
+import { UPWORK_FEED_URL } from '../lib/logic.js';
 
 const STATUS_LABELS = {
   idle: 'Standby',

@@ -1,6 +1,6 @@
 # Upwork Feed Radar (Chrome Extension MV3)
 
-Ekstensi Chrome lokal (tanpa server / VPS, tanpa build step) untuk memantau job terbaru di `https://www.upwork.com/nx/s/find-work/my-feed` saat prime time dan mengirim notifikasi instan.
+Ekstensi Chrome lokal (tanpa server / VPS, tanpa build step) untuk memantau job terbaru di `https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1` saat prime time dan mengirim notifikasi instan.
 
 ## Fitur Utama
 

@@ -1,4 +1,4 @@
-import { formatTimeHMS } from './logic.js';
+import { UPWORK_FEED_URL, formatTimeHMS } from './logic.js';
 
 const NOTIF_URL_MAP_KEY = 'notificationUrlMap';
 const OFFSCREEN_DOCUMENT_PATH = 'offscreen/offscreen.html';
@@ -92,7 +92,7 @@ export async function showDesktopNotifications(jobs) {
       message: 'Klik untuk membuka Upwork My Feed.',
       priority: 1
     });
-    urlEntries.push([summaryId, 'https://www.upwork.com/nx/s/find-work/my-feed']);
+    urlEntries.push([summaryId, UPWORK_FEED_URL]);
   }
 
   await storeNotificationUrls(urlEntries);
@@ -145,7 +145,6 @@ export async function playAlertSound() {
 const MAX_TELEGRAM_SINGLE_MSGS = 5;
 const MAX_TELEGRAM_DESC_LEN = 500;
 const MAX_TELEGRAM_SKILLS = 8;
-const UPWORK_FEED_URL = 'https://www.upwork.com/nx/s/find-work/my-feed';
 
 function waitMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));

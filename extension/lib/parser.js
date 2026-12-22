@@ -2,7 +2,7 @@
   'use strict';
 
   const UPWORK_ORIGIN = 'https://www.upwork.com';
-  const FEED_REFERRER_QUERY = 'referrer_url_path=%2Fnx%2Fs%2Ffind-work%2Fmy-feed';
+  const FEED_REFERRER_QUERY = 'referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed';
 
   function cleanText(value) {
     return String(value || '').replace(/\s+/g, ' ').trim();

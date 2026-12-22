@@ -228,7 +228,7 @@ assert.equal(j0.id, '2135385190639732035');
 assert.equal(j0.title, 'Node.js Backend Engineer · EU Time zone');
 assert.equal(
   j0.url,
-  'https://www.upwork.com/jobs/~022135385190639732035?referrer_url_path=%2Fnx%2Fs%2Ffind-work%2Fmy-feed'
+  'https://www.upwork.com/jobs/~022135385190639732035?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed'
 );
 assert.equal(j0.postedText, 'Posted 7 minutes ago');
 assert.equal(j0.proposalsTier, 'Fewer than 5');
@@ -284,7 +284,7 @@ for (const [idx, job] of jobs.entries()) {
   assert.ok(job.title, `Job ${idx} missing title`);
   assert.match(
     job.url,
-    /^https:\/\/www\.upwork\.com\/jobs\/~[0-9a-zA-Z]+\?referrer_url_path=%2Fnx%2Fs%2Ffind-work%2Fmy-feed$/,
+    /^https:\/\/www\.upwork\.com\/jobs\/~[0-9a-zA-Z]+\?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed$/,
     `Job ${idx} invalid detail url: ${job.url}`
   );
   assert.ok(job.budget, `Job ${idx} missing budget`);

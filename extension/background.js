@@ -204,7 +204,12 @@ async function closeOtherFeedTabs(keepTabId, previousTabId = null) {
   const idsToClose = new Set();
 
   try {
-    const feedTabs = await chrome.tabs.query({ url: 'https://www.upwork.com/nx/s/find-work/my-feed*' });
+    const feedTabs = await chrome.tabs.query({
+      url: [
+        'https://www.upwork.com/nx/find-work/my-feed*',
+        'https://www.upwork.com/nx/s/find-work/my-feed*'
+      ]
+    });
     for (const tab of feedTabs) {
       if (tab.id != null && tab.id !== keepTabId && isMyFeedUrl(tab.url)) {
         idsToClose.add(tab.id);
@@ -288,7 +293,7 @@ async function scrapeTab(tabId) {
       function isOnMyFeed() {
         return (
           String(location.hostname || '').toLowerCase() === 'www.upwork.com' &&
-          /^\/nx\/s\/find-work\/my-feed\/?$/i.test(String(location.pathname || ''))
+          /^\/nx\/(?:s\/)?find-work\/my-feed\/?$/i.test(String(location.pathname || ''))
         );
       }
 

@@ -3,6 +3,7 @@ import {
   DEFAULT_SETTINGS,
   MAX_REDIRECT_RETRIES,
   MAX_RETRY_FAILURES,
+  UPWORK_FEED_URL,
   computeNextDelayMinutes,
   decodeUpworkSnowflakeMs,
   diffJobs,
@@ -177,6 +178,11 @@ const s2 = mergeSettings({ intervalMinutes: 999 });
 assert.equal(s2.intervalMinutes, 60);
 
 // 8. isMyFeedUrl helper
+assert.equal(UPWORK_FEED_URL, 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1');
+assert.equal(isMyFeedUrl('https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1'), true);
+assert.equal(isMyFeedUrl('https://www.upwork.com/nx/find-work/my-feed'), true);
+assert.equal(isMyFeedUrl('https://www.upwork.com/nx/find-work/my-feed/'), true);
+assert.equal(isMyFeedUrl('https://example.com/nx/find-work/my-feed'), false);
 assert.equal(isMyFeedUrl('https://www.upwork.com/nx/s/find-work/my-feed'), true);
 assert.equal(isMyFeedUrl('https://www.upwork.com/nx/s/find-work/my-feed/'), true);
 assert.equal(isMyFeedUrl('https://www.upwork.com/nx/s/find-work/my-feed?foo=bar'), true);

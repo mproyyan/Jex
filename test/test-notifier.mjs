@@ -8,7 +8,7 @@ const detectedTs = new Date(2026, 11, 22, 21, 48, 32).getTime();
 const job = {
   id: '2135385190639732035',
   title: 'Node.js & <React> Engineer',
-  url: 'https://www.upwork.com/jobs/~022135385190639732035?referrer_url_path=%2Fnx%2Fs%2Ffind-work%2Fmy-feed',
+  url: 'https://www.upwork.com/jobs/~022135385190639732035?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed',
   budget: 'Hourly: $45-$70',
   experienceLevel: 'Expert',
   estTime: 'Est. Time: More than 6 months',
@@ -58,7 +58,7 @@ assert.deepEqual(reply_markup, {
   inline_keyboard: [[
     {
       text: '🚀 Buka Job di Upwork',
-      url: 'https://www.upwork.com/jobs/~022135385190639732035?referrer_url_path=%2Fnx%2Fs%2Ffind-work%2Fmy-feed'
+      url: 'https://www.upwork.com/jobs/~022135385190639732035?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed'
     }
   ]]
 });
@@ -88,13 +88,13 @@ assert.ok(estimated.text.includes(`🕒 <b>Diposting:</b> ~${formatTimeHMS(estTs
 const notice = formatTelegramSystemNotice(
   '🛑 Upwork <Radar> Dihentikan',
   ['Gagal 10/10 kali', 'URL: https://www.upwork.com/a?x=1&y=2'],
-  'https://www.upwork.com/nx/s/find-work/my-feed'
+  'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1'
 );
 assert.ok(notice.text.includes('<b>🛑 Upwork &lt;Radar&gt; Dihentikan</b>'));
 assert.ok(notice.text.includes('Gagal 10/10 kali'));
 assert.ok(notice.text.includes('x=1&amp;y=2'));
 assert.deepEqual(notice.reply_markup, {
-  inline_keyboard: [[{ text: '🔗 Buka Upwork My Feed', url: 'https://www.upwork.com/nx/s/find-work/my-feed' }]]
+  inline_keyboard: [[{ text: '🔗 Buka Upwork My Feed', url: 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1' }]]
 });
 
 const noticeNoBtn = formatTelegramSystemNotice('Info', ['Line 1']);
