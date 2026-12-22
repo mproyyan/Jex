@@ -3,6 +3,39 @@
 
   const UPWORK_ORIGIN = 'https://www.upwork.com';
   const FEED_REFERRER_QUERY = 'referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed';
+  const JOB_TILE_SELECTORS = [
+    '[data-test="job-tile"]',
+    '[data-test="JobTile"]',
+    'article[data-ev-label="visible_job_tile_impression"]',
+    'section[data-ev-sublocation="job_feed_tile"]',
+    '[data-ev-sublocation="job_feed_tile"]'
+  ];
+
+  function findJobTiles(doc) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    for (const selector of JOB_TILE_SELECTORS) {
+      const matched = Array.from(doc.querySelectorAll(selector));
+      if (matched.length > 0) return matched;
+    }
+    return [];
+  }
+
+  function findTitleLink(tile) {
+    if (!tile || typeof tile.querySelector !== 'function') return null;
+    const direct = tile.querySelector(
+      '[data-test="job-title"] a.job-title-link, [data-test="job-title"] a, a.job-title-link, [data-test="job-tile-title-link"], a[data-test="job-tile-title-link"]'
+    );
+    if (direct) return direct;
+
+    const links = Array.from(tile.querySelectorAll('a'));
+    for (const link of links) {
+      const href = String(link.getAttribute?.('href') || '');
+      if (href.includes('/jobs/') || /~[0-9a-zA-Z]+/.test(href)) {
+        return link;
+      }
+    }
+    return null;
+  }
 
   function cleanText(value) {
     return String(value || '').replace(/\s+/g, ' ').trim();
@@ -38,14 +71,17 @@
 
   function extractJobId(tile, title, url) {
     const tracker = tile.querySelector('.impression-tracker');
-    const openingUid = tracker?.getAttribute('data-ev-opening_uid');
+    const openingUid =
+      tracker?.getAttribute('data-ev-opening_uid') ||
+      tile.getAttribute?.('data-ev-opening_uid') ||
+      tile.getAttribute?.('data-ev-job-uid');
     if (openingUid && openingUid.trim()) {
       return openingUid.trim();
     }
 
-    const linkEl = tile.querySelector('[data-test="job-title"] a.job-title-link, [data-test="job-title"] a, a.job-title-link');
+    const linkEl = findTitleLink(tile);
     const href = linkEl?.getAttribute('href') || url || '';
-    const match = href.match(/_~(?:02)?([0-9a-zA-Z]+)/);
+    const match = href.match(/(?:_|\/)~(?:02)?([0-9a-zA-Z]+)/);
     if (match && match[1]) {
       return match[1];
     }
@@ -60,6 +96,13 @@
       if (/^Posted\s+/i.test(txt)) {
         return txt;
       }
+    }
+    const fallbackEl = tile.querySelector(
+      '[data-test="posted-on"], [data-test="job-pubilshed-date"], [data-test="job-published-date"], small'
+    );
+    const fallbackText = cleanText(fallbackEl?.textContent || '');
+    if (fallbackText) {
+      return fallbackText;
     }
     return '';
   }
@@ -113,6 +156,29 @@
       }
     }
 
+    if (!result.budget) {
+      const jobTypeText = cleanText(tile.querySelector('[data-test="job-type"]')?.textContent || '');
+      const budgetText = cleanText(tile.querySelector('[data-test="budget"]')?.textContent || '');
+      const isFixedText = cleanText(tile.querySelector('[data-test="is-fixed-price"]')?.textContent || '');
+      if (jobTypeText && budgetText && !jobTypeText.includes(budgetText)) {
+        result.budget = `${jobTypeText}: ${budgetText}`;
+      } else if (isFixedText && budgetText && !isFixedText.includes(budgetText)) {
+        result.budget = `${isFixedText}: ${budgetText}`;
+      } else if (jobTypeText) {
+        result.budget = jobTypeText;
+      } else if (budgetText) {
+        result.budget = budgetText;
+      }
+    }
+
+    if (!result.experienceLevel) {
+      result.experienceLevel = cleanText(tile.querySelector('[data-test="contractor-tier"]')?.textContent || '');
+    }
+
+    if (!result.estTime) {
+      result.estTime = cleanText(tile.querySelector('[data-test="duration"]')?.textContent || '');
+    }
+
     return result;
   }
 
@@ -143,6 +209,15 @@
       paymentVerified = false;
     }
 
+    if (paymentVerified === null) {
+      const verifyText = cleanText(tile.querySelector('[data-test="payment-verification-status"]')?.textContent || '');
+      if (/Payment verified/i.test(verifyText)) {
+        paymentVerified = true;
+      } else if (/Payment unverified/i.test(verifyText)) {
+        paymentVerified = false;
+      }
+    }
+
     const ratingText = cleanText(
       tile.querySelector('[data-test="rating-minimal"] .ngm-rating-minimal-text')?.textContent || ''
     );
@@ -163,22 +238,30 @@
       }
     }
 
+    if (!clientLocation) {
+      clientLocation = cleanText(
+        tile.querySelector('[data-test="client-country"], [data-test="location"]')?.textContent || ''
+      );
+    }
+
     return { paymentVerified, clientRating, clientLocation };
   }
 
   function extractJobsFromDocument(doc) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return [];
-    const tiles = Array.from(doc.querySelectorAll('[data-test="job-tile"]'));
+    const tiles = findJobTiles(doc);
     const jobs = [];
     const seenInPage = new Set();
 
     for (const tile of tiles) {
-      const titleLink = tile.querySelector(
-        '[data-test="job-title"] a.job-title-link, [data-test="job-title"] a, a.job-title-link'
-      );
+      const titleLink = findTitleLink(tile);
       const title = cleanText(titleLink?.textContent || tile.querySelector('[data-test="job-title"]')?.textContent || '');
       const tracker = tile.querySelector('.impression-tracker');
-      const openingUid = tracker?.getAttribute('data-ev-opening_uid') || '';
+      const openingUid =
+        tracker?.getAttribute('data-ev-opening_uid') ||
+        tile.getAttribute?.('data-ev-opening_uid') ||
+        tile.getAttribute?.('data-ev-job-uid') ||
+        '';
       const url = normalizeJobUrl(titleLink?.getAttribute('href') || '', openingUid);
       if (!title || !url) continue;
 
@@ -191,19 +274,26 @@
       const proposalCount = Number.isNaN(parsedCount) ? null : parsedCount;
 
       const postedText = extractPostedText(tile);
-      const proposalsTier = cleanText(tile.querySelector('[data-test="proposals-tier"]')?.textContent || '');
+      const proposalsTier = cleanText(tile.querySelector('[data-test="proposals-tier"], [data-test="proposals"]')?.textContent || '');
       const isHiringNow = Boolean(tile.querySelector('[data-test="badge-hiring-now"], [data-test="job-tile-upwork-now-cta"]'));
       const isApplied = Boolean(tile.querySelector('[data-test="badge-applied"]'));
       const is15in24 = Boolean(tile.querySelector('[data-test="badge-15in24"]'));
 
       const { budget, experienceLevel, estTime, hoursPerWeek } = parseMetaLine(tile);
 
-      const descEl = tile.querySelector('p.body-medium.line-clamp, p.body-medium');
+      const descEl = tile.querySelector(
+        'p.body-medium.line-clamp, p.body-medium, [data-test="job-description-text"], [data-test="job-description"]'
+      );
       const description = cleanText(descEl?.textContent || '');
 
-      const skills = Array.from(tile.querySelectorAll('[data-test="attr-item"]'))
+      let skills = Array.from(tile.querySelectorAll('[data-test="attr-item"]'))
         .map((el) => cleanText(el.textContent))
         .filter(Boolean);
+      if (skills.length === 0) {
+        skills = Array.from(tile.querySelectorAll('[data-test="token"], [data-test="ontology-skill"]'))
+          .map((el) => cleanText(el.textContent))
+          .filter(Boolean);
+      }
 
       const { paymentVerified, clientRating, clientLocation } = parseClientFooter(tile);
 
@@ -235,6 +325,7 @@
   root.UpworkFeedParser = {
     extractJobsFromDocument,
     extractJobId,
+    findJobTiles,
     normalizeJobUrl
   };
 })(typeof globalThis !== 'undefined' ? globalThis : self);

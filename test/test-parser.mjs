@@ -297,6 +297,48 @@ for (const [idx, job] of jobs.entries()) {
   assert.ok(job.clientLocation, `Job ${idx} missing clientLocation`);
 }
 
+// Classic / Air3 fallback DOM structure test
+const air3Html = `
+  <section data-ev-sublocation="job_feed">
+    <article data-test="JobTile" data-ev-job-uid="2135999999999999999">
+      <h2>
+        <a data-test="job-tile-title-link" href="/jobs/Senior-Vue-Developer_~0221359999999999999/?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed">
+          Senior Vue Developer
+        </a>
+      </h2>
+      <small data-test="job-pubilshed-date">Posted 5 minutes ago</small>
+      <span data-test="job-type">Hourly: $40-$60</span>
+      <span data-test="contractor-tier">Expert</span>
+      <span data-test="duration">Est. Time: 3 to 6 months</span>
+      <span data-test="proposals">Less than 5</span>
+      <div data-test="job-description-text">Build responsive SPA with Vue 3 and TypeScript.</div>
+      <span data-test="token">Vue.js</span>
+      <span data-test="token">TypeScript</span>
+      <span data-test="payment-verification-status">Payment verified</span>
+      <span data-test="client-country">United States</span>
+    </article>
+  </section>
+`;
+const air3Doc = buildDom(air3Html);
+assert.equal(sandbox.UpworkFeedParser.findJobTiles(air3Doc).length, 1);
+const air3Jobs = JSON.parse(JSON.stringify(sandbox.UpworkFeedParser.extractJobsFromDocument(air3Doc)));
+assert.equal(air3Jobs.length, 1);
+assert.equal(air3Jobs[0].id, '2135999999999999999');
+assert.equal(air3Jobs[0].title, 'Senior Vue Developer');
+assert.equal(
+  air3Jobs[0].url,
+  'https://www.upwork.com/jobs/~0221359999999999999?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed'
+);
+assert.equal(air3Jobs[0].postedText, 'Posted 5 minutes ago');
+assert.equal(air3Jobs[0].budget, 'Hourly: $40-$60');
+assert.equal(air3Jobs[0].experienceLevel, 'Expert');
+assert.equal(air3Jobs[0].estTime, 'Est. Time: 3 to 6 months');
+assert.equal(air3Jobs[0].proposalsTier, 'Less than 5');
+assert.equal(air3Jobs[0].description, 'Build responsive SPA with Vue 3 and TypeScript.');
+assert.deepEqual(air3Jobs[0].skills, ['Vue.js', 'TypeScript']);
+assert.equal(air3Jobs[0].paymentVerified, true);
+assert.equal(air3Jobs[0].clientLocation, 'United States');
+
 console.log(`ALL parser tests passed! (${jobs.length} jobs extracted cleanly)`);
 for (const [i, j] of jobs.entries()) {
   console.log(
