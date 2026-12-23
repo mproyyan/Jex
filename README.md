@@ -9,7 +9,7 @@ Ekstensi Chrome lokal (tanpa server / VPS, tanpa build step) untuk memantau job 
 - **Notifikasi multi-channel**:
   - Notifikasi desktop Chrome (klik langsung membuka halaman job terkait).
   - Suara alert ringan berbasis Web Audio API (via MV3 Offscreen Document, tanpa file audio eksternal).
-  - **Telegram Bot** (opsional) — kirim ringkasan job lengkap dengan tautan langsung.
+  - **Telegram Bot (2 Bot terpisah, opsional)** — pisahkan notifikasi **Job Baru** dan pesan **Log / Sistem** (retry, Cloudflare challenge, pulih, dihentikan) ke dua bot/chat berbeda.
   - **Discord Webhook / Custom Webhook** (opsional) — otomatis format embed untuk Discord atau JSON POST untuk webhook lain.
 - **Filter pintar**: Keyword wajib/kecuali, khusus *Payment verified*, dan lewati job yang sudah *Applied*.
 - **Jadwal Prime Time**: Opsional batasi pengecekan ke rentang jam tertentu (mendukung lintas tengah malam, mis. `19:00`–`02:00`).
@@ -36,11 +36,14 @@ Ekstensi Chrome lokal (tanpa server / VPS, tanpa build step) untuk memantau job 
    - Channel notifikasi (Desktop, Suara, Telegram, Discord/Webhook).
 4. Saat selesai prime time, klik **Stop** (atau aktifkan jadwal *Prime Time*).
 
-## Setup Telegram Bot (Opsional)
+## Setup Telegram Bot (Opsional — 2 Bot Terpisah)
 
-1. Chat `@BotFather` di Telegram, kirim `/newbot`, lalu salin **Bot Token**.
-2. Kirim 1 pesan ke bot Anda tersebut, lalu ambil **Chat ID** Anda (mis. via `@userinfobot`).
-3. Masukkan **Bot Token** dan **Chat ID** di tab **Pengaturan**, klik **Test Telegram**, lalu **Simpan Pengaturan**.
+1. Chat `@BotFather` di Telegram, kirim `/newbot`, lalu salin **Bot Token** (buat 2 bot jika ingin memisahkan notifikasi **Job Baru** dan **Log / Sistem**).
+2. Kirim 1 pesan ke masing-masing bot tersebut, lalu ambil **Chat ID** Anda (mis. via `@userinfobot`).
+3. Di tab **Pengaturan**, isi:
+   - **Bot Job Baru** (`Telegram Bot Token — Job Baru` & `Chat ID`) untuk alert job baru saja, lalu klik **Test Bot Job**.
+   - **Bot Log / Sistem** (`Telegram Bot Token — Log / Sistem` & `Chat ID`) untuk semua pesan selain job baru (gagal cek, Cloudflare challenge, retry, pulih, dihentikan), lalu klik **Test Bot Log**.
+4. Klik **Simpan Pengaturan**.
 
 ## Setup Discord / Custom Webhook (Opsional)
 

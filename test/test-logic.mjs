@@ -180,6 +180,12 @@ assert.equal(sInvalid.tabMode, 'replace');
 const s2 = mergeSettings({ intervalMinutes: 999 });
 assert.equal(s2.intervalMinutes, 60);
 
+assert.equal(DEFAULT_SETTINGS.telegramLogBotToken, '');
+assert.equal(DEFAULT_SETTINGS.telegramLogChatId, '');
+const sLog = mergeSettings({ telegramLogBotToken: '  123:abc  ', telegramLogChatId: '  -100999  ' });
+assert.equal(sLog.telegramLogBotToken, '123:abc');
+assert.equal(sLog.telegramLogChatId, '-100999');
+
 // 8. isMyFeedUrl helper
 assert.equal(UPWORK_FEED_URL, 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1');
 assert.equal(isMyFeedUrl('https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1'), true);

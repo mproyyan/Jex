@@ -503,6 +503,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   if (nextFailures >= MAX_RETRY_FAILURES) {
     await chrome.alarms.clear(ALARM_NAME);
     const stopMsg = `Dihentikan otomatis setelah gagal ${nextFailures}/${MAX_RETRY_FAILURES}x berturut-turut: ${cleanReason}`;
+    const hasLogTelegram = Boolean(settings.telegramLogBotToken && settings.telegramLogChatId);
     await updateState({
       isMonitoring: false,
       isChecking: false,
@@ -514,7 +515,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
       consecutiveRedirects: isRedirect ? nextFailures : 0,
       lastRedirectUrl: cleanUrl,
       challengeTabIds: nextChallengeTabIds,
-      statusMessage: `${stopMsg} Laporan dikirim ke Telegram.`,
+      statusMessage: hasLogTelegram ? `${stopMsg} Laporan dikirim ke Telegram Log.` : stopMsg,
       lastNewCount: 0
     });
 
@@ -526,12 +527,12 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
       'Status: Pemantauan otomatis DIMATIKAN. Tab terakhir dibiarkan terbuka untuk pengecekan manual.'
     ].filter(Boolean);
 
-    if (settings.telegramBotToken && settings.telegramChatId) {
+    if (hasLogTelegram) {
       await sendTelegramSystemNotice(
         `🛑 Upwork Feed Radar Dihentikan (Gagal ${nextFailures}/${MAX_RETRY_FAILURES})`,
         noticeLines,
-        settings.telegramBotToken,
-        settings.telegramChatId,
+        settings.telegramLogBotToken,
+        settings.telegramLogChatId,
         UPWORK_FEED_URL
       ).catch(() => { });
     }
@@ -579,7 +580,7 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   });
   await scheduleAlarmAfterSeconds(delaySeconds);
 
-  if (settings.telegramBotToken && settings.telegramChatId) {
+  if (settings.telegramLogBotToken && settings.telegramLogChatId) {
     const attemptLines = [
       `Alasan: ${cleanReason}`,
       cleanUrl ? `URL: ${cleanUrl}` : null,
@@ -592,8 +593,8 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
     await sendTelegramSystemNotice(
       `⚠️ Gagal Cek Upwork Feed (Percobaan ${nextFailures}/${MAX_RETRY_FAILURES})`,
       attemptLines,
-      settings.telegramBotToken,
-      settings.telegramChatId,
+      settings.telegramLogBotToken,
+      settings.telegramLogChatId,
       UPWORK_FEED_URL
     ).catch(() => { });
   }
@@ -765,7 +766,7 @@ async function runCheck({ manual = false } = {}) {
       statusMessage = `Tidak ada job baru (${scrapedJobs.length} job diperiksa).`;
     }
 
-    if (hadPreviousFailures && settings.telegramBotToken && settings.telegramChatId) {
+    if (hadPreviousFailures && settings.telegramLogBotToken && settings.telegramLogChatId) {
       await sendTelegramSystemNotice(
         '✅ Upwork Feed Radar Pulih',
         [
@@ -773,8 +774,8 @@ async function runCheck({ manual = false } = {}) {
           `Job terbaca: ${scrapedJobs.length}`,
           `Waktu: ${formatTimeHMS(scrapedAt)}`
         ],
-        settings.telegramBotToken,
-        settings.telegramChatId,
+        settings.telegramLogBotToken,
+        settings.telegramLogChatId,
         UPWORK_FEED_URL
       ).catch(() => { });
     }
@@ -1008,6 +1009,22 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           isHiringNow: true
         }];
         return await sendTelegramAlert(sample, token, chatId);
+      }
+
+      case 'TEST_TELEGRAM_LOG': {
+        const token = message.telegramLogBotToken ?? (await getSettings()).telegramLogBotToken;
+        const chatId = message.telegramLogChatId ?? (await getSettings()).telegramLogChatId;
+        return await sendTelegramSystemNotice(
+          '🧪 Test Bot Log — Upwork Feed Radar',
+          [
+            'Ini adalah pesan uji coba untuk bot log/sistem.',
+            'Semua pesan selain info job baru (gagal cek, Cloudflare challenge, retry, pulih, dan dihentikan) akan dikirim ke bot ini.',
+            `Waktu: ${formatTimeHMS(Date.now())}`
+          ],
+          token,
+          chatId,
+          UPWORK_FEED_URL
+        );
       }
 
       case 'TEST_WEBHOOK': {

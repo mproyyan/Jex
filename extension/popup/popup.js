@@ -57,9 +57,12 @@ const els = {
   notifySound: document.getElementById('notifySound'),
   telegramBotToken: document.getElementById('telegramBotToken'),
   telegramChatId: document.getElementById('telegramChatId'),
+  telegramLogBotToken: document.getElementById('telegramLogBotToken'),
+  telegramLogChatId: document.getElementById('telegramLogChatId'),
   webhookUrl: document.getElementById('webhookUrl'),
   testSoundBtn: document.getElementById('testSoundBtn'),
   testTelegramBtn: document.getElementById('testTelegramBtn'),
+  testTelegramLogBtn: document.getElementById('testTelegramLogBtn'),
   testWebhookBtn: document.getElementById('testWebhookBtn'),
   resetSeenBtn: document.getElementById('resetSeenBtn'),
   saveSettingsBtn: document.getElementById('saveSettingsBtn'),
@@ -253,6 +256,8 @@ function populateSettingsForm(settings) {
   els.notifySound.checked = Boolean(settings.notifySound);
   els.telegramBotToken.value = settings.telegramBotToken || '';
   els.telegramChatId.value = settings.telegramChatId || '';
+  els.telegramLogBotToken.value = settings.telegramLogBotToken || '';
+  els.telegramLogChatId.value = settings.telegramLogChatId || '';
   els.webhookUrl.value = settings.webhookUrl || '';
 }
 
@@ -275,6 +280,8 @@ function readSettingsForm() {
     notifySound: els.notifySound.checked,
     telegramBotToken: els.telegramBotToken.value.trim(),
     telegramChatId: els.telegramChatId.value.trim(),
+    telegramLogBotToken: els.telegramLogBotToken.value.trim(),
+    telegramLogChatId: els.telegramLogChatId.value.trim(),
     webhookUrl: els.webhookUrl.value.trim()
   };
 }
@@ -425,8 +432,19 @@ els.testTelegramBtn.addEventListener('click', async () => {
     telegramBotToken: els.telegramBotToken.value.trim(),
     telegramChatId: els.telegramChatId.value.trim()
   });
-  if (res?.ok && !res.skipped) showFeedback('Pesan test berhasil dikirim ke Telegram!');
+  if (res?.ok && !res.skipped) showFeedback('Pesan test berhasil dikirim ke Telegram Bot Job!');
   else showFeedback(res?.error || 'Gagal mengirim ke Telegram.', true);
+});
+
+els.testTelegramLogBtn.addEventListener('click', async () => {
+  clearFeedback();
+  const res = await sendMessage({
+    type: 'TEST_TELEGRAM_LOG',
+    telegramLogBotToken: els.telegramLogBotToken.value.trim(),
+    telegramLogChatId: els.telegramLogChatId.value.trim()
+  });
+  if (res?.ok && !res.skipped) showFeedback('Pesan test berhasil dikirim ke Telegram Bot Log!');
+  else showFeedback(res?.error || 'Gagal mengirim ke Telegram Bot Log.', true);
 });
 
 els.testWebhookBtn.addEventListener('click', async () => {

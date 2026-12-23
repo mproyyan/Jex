@@ -131,6 +131,8 @@ export const DEFAULT_SETTINGS = {
   notifySound: true,
   telegramBotToken: '',
   telegramChatId: '',
+  telegramLogBotToken: '',
+  telegramLogChatId: '',
   webhookUrl: ''
 };
 
@@ -203,6 +205,8 @@ export function mergeSettings(partial) {
   merged.notifySound = Boolean(merged.notifySound);
   merged.telegramBotToken = String(merged.telegramBotToken || '').trim();
   merged.telegramChatId = String(merged.telegramChatId || '').trim();
+  merged.telegramLogBotToken = String(merged.telegramLogBotToken || '').trim();
+  merged.telegramLogChatId = String(merged.telegramLogChatId || '').trim();
   merged.webhookUrl = String(merged.webhookUrl || '').trim();
   return merged;
 }
