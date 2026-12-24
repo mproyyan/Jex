@@ -10,9 +10,11 @@ import {
   diffJobs,
   formatDurationShort,
   formatTimeHMS,
+  getCandidateRecoveryTabIds,
   getRedirectRetryDelaySeconds,
   getRetryDelaySeconds,
   isMyFeedUrl,
+  isUpworkDomainUrl,
   isUpworkOrChallengeUrl,
   isWithinPrimeTime,
   matchesFilters,
@@ -263,6 +265,21 @@ assert.equal(isUpworkOrChallengeUrl(''), true);
 assert.equal(isUpworkOrChallengeUrl('https://google.com'), false);
 assert.equal(isUpworkOrChallengeUrl('https://evil-upwork.com'), false);
 assert.equal(isUpworkOrChallengeUrl('not-a-url'), false);
+
+assert.equal(isUpworkDomainUrl('https://www.upwork.com/jobs/~02123'), true);
+assert.equal(isUpworkDomainUrl('https://upwork.com/nx/find-work/my-feed'), true);
+assert.equal(isUpworkDomainUrl('https://challenges.cloudflare.com/cdn-cgi/challenge-platform'), true);
+assert.equal(isUpworkDomainUrl('https://cloudflare.com/'), true);
+assert.equal(isUpworkDomainUrl('about:blank'), false);
+assert.equal(isUpworkDomainUrl(''), false);
+assert.equal(isUpworkDomainUrl('https://google.com'), false);
+assert.equal(isUpworkDomainUrl('https://evil-upwork.com'), false);
+assert.equal(isUpworkDomainUrl('not-a-url'), false);
+
+assert.deepEqual(getCandidateRecoveryTabIds([10, 20], [20, 30, 40], 40), [10, 20, 30]);
+assert.deepEqual(getCandidateRecoveryTabIds([40, 10], [40, 50], 40), [40, 10, 50]);
+assert.deepEqual(getCandidateRecoveryTabIds([10, 10, null, 'x'], [20, 20], null), [10, 20]);
+assert.deepEqual(getCandidateRecoveryTabIds(null, undefined, 99), []);
 
 assert.deepEqual(addTrackedTabId([], 10), [10]);
 assert.deepEqual(addTrackedTabId([10, 20], 10), [10, 20]);

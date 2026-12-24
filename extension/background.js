@@ -8,8 +8,10 @@ import {
   diffJobs,
   formatDurationShort,
   formatTimeHMS,
+  getCandidateRecoveryTabIds,
   getRetryDelaySeconds,
   isMyFeedUrl,
+  isUpworkDomainUrl,
   isUpworkOrChallengeUrl,
   isWithinPrimeTime,
   matchesFilters,
@@ -34,6 +36,8 @@ const SETTINGS_KEY = 'radarSettings';
 const STALE_CHECK_MS = 70_000;
 const TAB_LOAD_TIMEOUT_MS = 25_000;
 const MAX_STORED_LATEST_JOBS = 50;
+
+let pendingRecoveredTabId = null;
 
 const DEFAULT_STATE = {
   isMonitoring: false,
@@ -195,27 +199,13 @@ function waitForTabComplete(tabId, timeoutMs = TAB_LOAD_TIMEOUT_MS) {
   });
 }
 
-function isLoginRedirectUrl(url) {
-  const lower = String(url || '').toLowerCase();
-  return (
-    lower.includes('upwork.com/ab/account-security/login') ||
-    lower.includes('upwork.com/login') ||
-    lower.includes('upwork.com/account-security')
-  );
-}
-
-async function closeOtherFeedTabs(keepTabId, previousTabId = null) {
+async function closeAllOtherUpworkTabs(keepTabId, trackedTabIds = []) {
   const idsToClose = new Set();
 
   try {
-    const feedTabs = await chrome.tabs.query({
-      url: [
-        'https://www.upwork.com/nx/find-work/my-feed*',
-        'https://www.upwork.com/nx/s/find-work/my-feed*'
-      ]
-    });
-    for (const tab of feedTabs) {
-      if (tab.id != null && tab.id !== keepTabId && isMyFeedUrl(tab.url)) {
+    const allTabs = await chrome.tabs.query({});
+    for (const tab of allTabs) {
+      if (tab.id != null && tab.id !== keepTabId && isUpworkDomainUrl(tab.url)) {
         idsToClose.add(tab.id);
       }
     }
@@ -223,28 +213,9 @@ async function closeOtherFeedTabs(keepTabId, previousTabId = null) {
     // Ignore query errors
   }
 
-  if (previousTabId != null && previousTabId !== keepTabId) {
-    try {
-      const prevTab = await chrome.tabs.get(previousTabId);
-      if (prevTab?.id != null && (isMyFeedUrl(prevTab.url) || isLoginRedirectUrl(prevTab.url))) {
-        idsToClose.add(prevTab.id);
-      }
-    } catch {
-      // Previous tab no longer exists
-    }
-  }
-
-  if (idsToClose.size > 0) {
-    await Promise.allSettled(Array.from(idsToClose).map((id) => chrome.tabs.remove(id)));
-  }
-}
-
-async function closeChallengeTabs(keepTabId, challengeTabIds = []) {
-  const ids = Array.isArray(challengeTabIds) ? challengeTabIds : [];
-  const idsToClose = new Set();
-
-  for (const id of ids) {
-    if (id == null || id === keepTabId) continue;
+  const tracked = Array.isArray(trackedTabIds) ? trackedTabIds : [];
+  for (const id of tracked) {
+    if (id == null || id === keepTabId || idsToClose.has(id)) continue;
     try {
       const tab = await chrome.tabs.get(id);
       if (tab?.id != null && isUpworkOrChallengeUrl(tab.url)) {
@@ -288,7 +259,7 @@ async function openOrReuseFeedTab(settings, state, { forceNewTab = false } = {})
   return { tabId: createdTab.id, created: true };
 }
 
-async function scrapeTab(tabId) {
+async function scrapeTab(tabId, { maxWaitMs = 30_000, settleAfterTilesMs = 3_000, spaGraceMs = 1_500 } = {}) {
   const loadedTab = await chrome.tabs.get(tabId);
   const loadedUrl = String(loadedTab?.url || '');
   if (!loadedUrl.startsWith('https://www.upwork.com/')) {
@@ -308,9 +279,9 @@ async function scrapeTab(tabId) {
 
   const results = await chrome.scripting.executeScript({
     target: { tabId },
-    func: async () => {
+    args: [maxWaitMs, settleAfterTilesMs, spaGraceMs],
+    func: async (waitMs, settleMs, graceMs) => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const maxWaitMs = 30_000;
       const pollMs = 500;
       const started = Date.now();
       let gaveSpaGrace = false;
@@ -372,16 +343,16 @@ async function scrapeTab(tabId) {
         }
       }
 
-      while (Date.now() - started < maxWaitMs) {
+      while (Date.now() - started < waitMs) {
         const challenge = detectChallenge();
         if (challenge) {
           return { ok: false, ...challenge, url: location.href, jobs: [] };
         }
 
         if (!isOnMyFeed()) {
-          if (!gaveSpaGrace) {
+          if (graceMs > 0 && !gaveSpaGrace) {
             gaveSpaGrace = true;
-            await wait(1500);
+            await wait(graceMs);
             const postGraceChallenge = detectChallenge();
             if (postGraceChallenge) {
               return { ok: false, ...postGraceChallenge, url: location.href, jobs: [] };
@@ -400,7 +371,9 @@ async function scrapeTab(tabId) {
 
         const tiles = getTiles();
         if (tiles.length > 0) {
-          await wait(3_000);
+          if (settleMs > 0) {
+            await wait(settleMs);
+          }
           const challengeAfterWait = detectChallenge();
           if (challengeAfterWait) {
             return { ok: false, ...challengeAfterWait, url: location.href, jobs: [] };
@@ -445,10 +418,11 @@ async function scrapeTab(tabId) {
 
       const shortTitle = String(document.title || '').trim().slice(0, 50);
       const finalTileCount = getTiles().length;
+      const waitSeconds = Math.round(waitMs / 1000);
       return {
         ok: false,
         status: 'error',
-        message: `Tidak menemukan daftar job di halaman My Feed setelah menunggu 30 detik (title: "${shortTitle}", tiles: ${finalTileCount}).`,
+        message: `Tidak menemukan daftar job di halaman My Feed setelah menunggu ${waitSeconds} detik (title: "${shortTitle}", tiles: ${finalTileCount}).`,
         url: location.href,
         jobs: []
       };
@@ -460,6 +434,47 @@ async function scrapeTab(tabId) {
     return { ok: false, status: 'error', message: 'Gagal mengeksekusi script pembaca halaman.', jobs: [] };
   }
   return payload;
+}
+
+async function findReadyExistingTab(state) {
+  const trackedChallengeIds = Array.isArray(state?.challengeTabIds) ? state.challengeTabIds : [];
+  let openFeedTabIds = [];
+  try {
+    const feedTabs = await chrome.tabs.query({
+      url: [
+        'https://www.upwork.com/nx/find-work/my-feed*',
+        'https://www.upwork.com/nx/s/find-work/my-feed*'
+      ]
+    });
+    openFeedTabIds = feedTabs.map((t) => t.id).filter((id) => Number.isInteger(id));
+  } catch {
+    // Ignore query errors
+  }
+
+  const candidateIds = getCandidateRecoveryTabIds(
+    trackedChallengeIds,
+    openFeedTabIds,
+    state?.lastFeedTabId ?? null
+  );
+
+  for (const tabId of candidateIds) {
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!tab?.id || !isMyFeedUrl(tab.url)) continue;
+      const res = await scrapeTab(tabId, {
+        maxWaitMs: 1_500,
+        settleAfterTilesMs: 600,
+        spaGraceMs: 0
+      });
+      if (res.ok && Array.isArray(res.jobs) && res.jobs.length > 0) {
+        return { tabId, scrapeResult: res };
+      }
+    } catch {
+      // Tab gone or not scriptable; try next candidate
+    }
+  }
+
+  return null;
 }
 
 function getFailureCount(state) {
@@ -613,6 +628,189 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   };
 }
 
+async function completeSuccessfulCheck({
+  openedTabId,
+  rawScrapedJobs,
+  settings,
+  tabMode,
+  recoveredFromChallenge = false
+}) {
+  const currentState = await getState();
+  await closeAllOtherUpworkTabs(openedTabId, [
+    ...(Array.isArray(currentState.challengeTabIds) ? currentState.challengeTabIds : []),
+    currentState.lastFeedTabId,
+    currentState.reusedTabId
+  ]);
+
+  const scrapedAt = Date.now();
+  const prevFailureCount = getFailureCount(currentState);
+  const hadPreviousFailures = prevFailureCount > 0 || recoveredFromChallenge;
+  const shouldMonitor = Boolean(
+    currentState.isMonitoring || (recoveredFromChallenge && currentState.status === 'retry_limit')
+  );
+  const prevDetectedMap = new Map(
+    (currentState.latestJobs || []).filter((j) => j?.id && j?.detectedAt).map((j) => [j.id, j.detectedAt])
+  );
+  const scrapedJobs = rawScrapedJobs.map((job) => {
+    const { postedAt, postedAtExact } = resolvePostedTimestamp(job, scrapedAt);
+    return {
+      ...job,
+      postedAt,
+      postedAtExact,
+      detectedAt: prevDetectedMap.get(job.id) || scrapedAt
+    };
+  });
+
+  const isBaseline = Object.keys(currentState.seenJobIds || {}).length === 0;
+  const { newJobs: rawNewJobs, nextSeen, wasBaseline } = diffJobs(
+    scrapedJobs,
+    currentState.seenJobIds,
+    isBaseline,
+    scrapedAt
+  );
+
+  const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
+  const filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
+  const newIdSet = new Set(filteredNewJobs.map((j) => j.id));
+
+  const prevNewIds = new Set(currentState.newJobIds || []);
+  const mergedNewIds = Array.from(new Set([...newIdSet, ...prevNewIds])).slice(0, 100);
+
+  const scrapedMap = new Map(scrapedJobs.map((j) => [j.id, j]));
+  const updatedLatest = [
+    ...scrapedJobs,
+    ...(currentState.latestJobs || []).filter((old) => !scrapedMap.has(old.id))
+  ].slice(0, MAX_STORED_LATEST_JOBS);
+
+  let alertResults = null;
+  if (filteredNewJobs.length > 0) {
+    alertResults = await dispatchAlerts(filteredNewJobs, settings);
+  }
+
+  const nextUnread = wasBaseline ? 0 : (currentState.unreadCount || 0) + filteredNewJobs.length;
+  let statusMessage;
+  if (wasBaseline) {
+    statusMessage = `Baseline disimpan (${scrapedJobs.length} job). Notifikasi aktif mulai pengecekan berikutnya.`;
+  } else if (filteredNewJobs.length > 0) {
+    statusMessage = `Ditemukan ${filteredNewJobs.length} job baru yang cocok!`;
+  } else if (rawNewJobs.length > 0) {
+    statusMessage = `${rawNewJobs.length} job baru terlewati oleh filter.`;
+  } else {
+    statusMessage = `Tidak ada job baru (${scrapedJobs.length} job diperiksa).`;
+  }
+
+  if (hadPreviousFailures && settings.telegramLogBotToken && settings.telegramLogChatId) {
+    const recoveryDetail = recoveredFromChallenge
+      ? 'Tab challenge yang sudah lolos Cloudflare berhasil dibaca. Tab Upwork lain ditutup dan siklus dimulai dari awal.'
+      : `Berhasil membaca Upwork My Feed setelah ${prevFailureCount}x gagal sebelumnya.`;
+    await sendTelegramSystemNotice(
+      '✅ Upwork Feed Radar Pulih',
+      [
+        recoveryDetail,
+        `Job terbaca: ${scrapedJobs.length}`,
+        `Waktu: ${formatTimeHMS(scrapedAt)}`
+      ],
+      settings.telegramLogBotToken,
+      settings.telegramLogChatId,
+      UPWORK_FEED_URL
+    ).catch(() => { });
+  }
+
+  await chrome.alarms.clear(ALARM_NAME);
+  await updateState({
+    isChecking: false,
+    checkingStartedAt: 0,
+    isMonitoring: shouldMonitor,
+    lastCheckAt: Date.now(),
+    status: shouldMonitor ? 'monitoring' : 'idle',
+    statusMessage,
+    lastNewCount: filteredNewJobs.length,
+    unreadCount: nextUnread,
+    totalScrapedLastRun: scrapedJobs.length,
+    seenJobIds: prunedSeen,
+    latestJobs: updatedLatest,
+    newJobIds: mergedNewIds,
+    consecutiveFailures: 0,
+    consecutiveRedirects: 0,
+    lastRedirectUrl: '',
+    challengeTabIds: [],
+    lastFeedTabId: tabMode === 'autoClose' ? null : openedTabId,
+    ...(tabMode === 'reuse' ? { reusedTabId: openedTabId } : {})
+  });
+
+  return {
+    ok: true,
+    wasBaseline,
+    scrapedCount: scrapedJobs.length,
+    newCount: filteredNewJobs.length,
+    skippedByFilter: rawNewJobs.length - filteredNewJobs.length,
+    alertResults,
+    shouldMonitor,
+    recoveredFromChallenge
+  };
+}
+
+async function handleChallengeTabRecovered(tabId) {
+  const state = await getState();
+  const trackedChallengeIds = Array.isArray(state.challengeTabIds) ? state.challengeTabIds : [];
+  if (!trackedChallengeIds.includes(tabId)) return;
+
+  const now = Date.now();
+  if (state.isChecking && now - (state.checkingStartedAt || 0) < STALE_CHECK_MS) {
+    pendingRecoveredTabId = tabId;
+    return;
+  }
+
+  const prevStatus = state.status;
+  const prevStatusMessage = state.statusMessage;
+  const settings = await getSettings();
+  const tabMode = settings.tabMode || 'replace';
+
+  await updateState({
+    isChecking: true,
+    checkingStartedAt: now
+  });
+
+  let succeeded = false;
+  try {
+    const scrapeResult = await scrapeTab(tabId, {
+      maxWaitMs: 15_000,
+      settleAfterTilesMs: 3_000,
+      spaGraceMs: 1_500
+    });
+
+    if (scrapeResult.ok && Array.isArray(scrapeResult.jobs) && scrapeResult.jobs.length > 0) {
+      pendingRecoveredTabId = null;
+      const result = await completeSuccessfulCheck({
+        openedTabId: tabId,
+        rawScrapedJobs: scrapeResult.jobs,
+        settings,
+        tabMode,
+        recoveredFromChallenge: true
+      });
+      succeeded = true;
+
+      if (tabMode === 'autoClose') {
+        chrome.tabs.remove(tabId).catch(() => { });
+      }
+      if (result.shouldMonitor) {
+        await scheduleNextAlarm(settings);
+      }
+    }
+  } catch {
+    // Ignore transient probe errors; keep tab open and retry schedule intact
+  } finally {
+    if (!succeeded) {
+      await updateState({
+        isChecking: false,
+        checkingStartedAt: 0,
+        status: prevStatus,
+        statusMessage: prevStatusMessage
+      });
+    }
+  }
+}
+
 async function runCheck({ manual = false } = {}) {
   const settings = await getSettings();
   const state = await getState();
@@ -644,12 +842,30 @@ async function runCheck({ manual = false } = {}) {
   let openedTabId = null;
   let shouldCloseTab = false;
   let skipDefaultReschedule = false;
+  let checkSucceeded = false;
   const tabMode = settings.tabMode || 'replace';
   const prevFailures = getFailureCount(state);
 
   const trackedChallengeIds = Array.isArray(state.challengeTabIds) ? state.challengeTabIds : [];
 
   try {
+    if (prevFailures > 0 || trackedChallengeIds.length > 0) {
+      const recovered = await findReadyExistingTab(state);
+      if (recovered) {
+        openedTabId = recovered.tabId;
+        shouldCloseTab = tabMode === 'autoClose';
+        pendingRecoveredTabId = null;
+        checkSucceeded = true;
+        return await completeSuccessfulCheck({
+          openedTabId,
+          rawScrapedJobs: recovered.scrapeResult.jobs,
+          settings,
+          tabMode,
+          recoveredFromChallenge: true
+        });
+      }
+    }
+
     const forceNewTab =
       prevFailures > 0 ||
       (state.reusedTabId != null && trackedChallengeIds.includes(state.reusedTabId));
@@ -707,106 +923,15 @@ async function runCheck({ manual = false } = {}) {
       return outcome.response;
     }
 
-    const currentState = await getState();
-    await closeChallengeTabs(openedTabId, currentState.challengeTabIds);
-    if (tabMode === 'replace') {
-      await closeOtherFeedTabs(openedTabId, currentState.lastFeedTabId);
-    }
-    const scrapedAt = Date.now();
-    const hadPreviousFailures = getFailureCount(currentState) > 0;
-    const prevFailureCount = getFailureCount(currentState);
-    const prevDetectedMap = new Map(
-      (currentState.latestJobs || []).filter((j) => j?.id && j?.detectedAt).map((j) => [j.id, j.detectedAt])
-    );
-    const scrapedJobs = rawScrapedJobs.map((job) => {
-      const { postedAt, postedAtExact } = resolvePostedTimestamp(job, scrapedAt);
-      return {
-        ...job,
-        postedAt,
-        postedAtExact,
-        detectedAt: prevDetectedMap.get(job.id) || scrapedAt
-      };
+    pendingRecoveredTabId = null;
+    checkSucceeded = true;
+    return await completeSuccessfulCheck({
+      openedTabId,
+      rawScrapedJobs,
+      settings,
+      tabMode,
+      recoveredFromChallenge: false
     });
-
-    const isBaseline = Object.keys(currentState.seenJobIds || {}).length === 0;
-    const { newJobs: rawNewJobs, nextSeen, wasBaseline } = diffJobs(
-      scrapedJobs,
-      currentState.seenJobIds,
-      isBaseline,
-      scrapedAt
-    );
-
-    const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
-    const filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
-    const newIdSet = new Set(filteredNewJobs.map((j) => j.id));
-
-    const prevNewIds = new Set(currentState.newJobIds || []);
-    const mergedNewIds = Array.from(new Set([...newIdSet, ...prevNewIds])).slice(0, 100);
-
-    const scrapedMap = new Map(scrapedJobs.map((j) => [j.id, j]));
-    const updatedLatest = [
-      ...scrapedJobs,
-      ...(currentState.latestJobs || []).filter((old) => !scrapedMap.has(old.id))
-    ].slice(0, MAX_STORED_LATEST_JOBS);
-
-    let alertResults = null;
-    if (filteredNewJobs.length > 0) {
-      alertResults = await dispatchAlerts(filteredNewJobs, settings);
-    }
-
-    const nextUnread = wasBaseline ? 0 : (currentState.unreadCount || 0) + filteredNewJobs.length;
-    let statusMessage;
-    if (wasBaseline) {
-      statusMessage = `Baseline disimpan (${scrapedJobs.length} job). Notifikasi aktif mulai pengecekan berikutnya.`;
-    } else if (filteredNewJobs.length > 0) {
-      statusMessage = `Ditemukan ${filteredNewJobs.length} job baru yang cocok!`;
-    } else if (rawNewJobs.length > 0) {
-      statusMessage = `${rawNewJobs.length} job baru terlewati oleh filter.`;
-    } else {
-      statusMessage = `Tidak ada job baru (${scrapedJobs.length} job diperiksa).`;
-    }
-
-    if (hadPreviousFailures && settings.telegramLogBotToken && settings.telegramLogChatId) {
-      await sendTelegramSystemNotice(
-        '✅ Upwork Feed Radar Pulih',
-        [
-          `Berhasil membaca Upwork My Feed setelah ${prevFailureCount}x gagal sebelumnya.`,
-          `Job terbaca: ${scrapedJobs.length}`,
-          `Waktu: ${formatTimeHMS(scrapedAt)}`
-        ],
-        settings.telegramLogBotToken,
-        settings.telegramLogChatId,
-        UPWORK_FEED_URL
-      ).catch(() => { });
-    }
-
-    await updateState({
-      isChecking: false,
-      checkingStartedAt: 0,
-      lastCheckAt: Date.now(),
-      status: currentState.isMonitoring ? 'monitoring' : 'idle',
-      statusMessage,
-      lastNewCount: filteredNewJobs.length,
-      unreadCount: nextUnread,
-      totalScrapedLastRun: scrapedJobs.length,
-      seenJobIds: prunedSeen,
-      latestJobs: updatedLatest,
-      newJobIds: mergedNewIds,
-      consecutiveFailures: 0,
-      consecutiveRedirects: 0,
-      lastRedirectUrl: '',
-      challengeTabIds: [],
-      ...(tabMode === 'replace' ? { lastFeedTabId: openedTabId } : {})
-    });
-
-    return {
-      ok: true,
-      wasBaseline,
-      scrapedCount: scrapedJobs.length,
-      newCount: filteredNewJobs.length,
-      skippedByFilter: rawNewJobs.length - filteredNewJobs.length,
-      alertResults
-    };
   } catch (err) {
     const message = String(err?.message || err || 'Terjadi kesalahan tidak diketahui.');
     let detailUrl = '';
@@ -834,6 +959,11 @@ async function runCheck({ manual = false } = {}) {
     const latestState = await getState();
     if (!skipDefaultReschedule && latestState.isMonitoring) {
       await scheduleNextAlarm(settings);
+    }
+    if (!checkSucceeded && pendingRecoveredTabId != null) {
+      const nextRecovered = pendingRecoveredTabId;
+      pendingRecoveredTabId = null;
+      void handleChallengeTabRecovered(nextRecovered);
     }
   }
 }
@@ -901,6 +1031,22 @@ chrome.notifications.onClicked.addListener(async (notificationId) => {
   if (url) {
     await chrome.tabs.create({ url, active: true });
   }
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status !== 'complete') return;
+  if (!isMyFeedUrl(tab?.url)) return;
+
+  const state = await getState();
+  const trackedChallengeIds = Array.isArray(state.challengeTabIds) ? state.challengeTabIds : [];
+  if (!trackedChallengeIds.includes(tabId)) return;
+
+  if (state.isChecking && Date.now() - (state.checkingStartedAt || 0) < STALE_CHECK_MS) {
+    pendingRecoveredTabId = tabId;
+    return;
+  }
+
+  await handleChallengeTabRecovered(tabId);
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {

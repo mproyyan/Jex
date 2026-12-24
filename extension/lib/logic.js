@@ -151,9 +151,9 @@ export function isMyFeedUrl(url) {
   }
 }
 
-export function isUpworkOrChallengeUrl(url) {
+export function isUpworkDomainUrl(url) {
   const raw = String(url || '').trim();
-  if (!raw || raw.toLowerCase() === 'about:blank') return true;
+  if (!raw || raw.toLowerCase() === 'about:blank') return false;
   try {
     const parsed = new URL(raw);
     const host = parsed.hostname.toLowerCase();
@@ -166,6 +166,29 @@ export function isUpworkOrChallengeUrl(url) {
   } catch {
     return false;
   }
+}
+
+export function isUpworkOrChallengeUrl(url) {
+  const raw = String(url || '').trim();
+  if (!raw || raw.toLowerCase() === 'about:blank') return true;
+  return isUpworkDomainUrl(raw);
+}
+
+export function getCandidateRecoveryTabIds(challengeTabIds, openFeedTabIds, lastFeedTabId = null) {
+  const result = [];
+  const challengeList = Array.isArray(challengeTabIds) ? challengeTabIds : [];
+  for (const id of challengeList) {
+    if (Number.isInteger(id) && !result.includes(id)) {
+      result.push(id);
+    }
+  }
+  const feedList = Array.isArray(openFeedTabIds) ? openFeedTabIds : [];
+  for (const id of feedList) {
+    if (Number.isInteger(id) && id !== lastFeedTabId && !result.includes(id)) {
+      result.push(id);
+    }
+  }
+  return result;
 }
 
 export function addTrackedTabId(list, tabId) {
