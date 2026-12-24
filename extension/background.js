@@ -400,7 +400,7 @@ async function scrapeTab(tabId) {
 
         const tiles = getTiles();
         if (tiles.length > 0) {
-          await wait(600);
+          await wait(3_000);
           const challengeAfterWait = detectChallenge();
           if (challengeAfterWait) {
             return { ok: false, ...challengeAfterWait, url: location.href, jobs: [] };
