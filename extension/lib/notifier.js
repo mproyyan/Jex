@@ -156,8 +156,57 @@ function truncateText(text, maxLen) {
   return `${clean.slice(0, maxLen).trimEnd()}…`;
 }
 
-export function formatTelegramJobMessage(job) {
+function formatUsdCompact(amount) {
+  if (typeof amount !== 'number' || !Number.isFinite(amount)) return '';
+  if (amount >= 1_000_000) {
+    const val = (amount / 1_000_000).toFixed(amount >= 10_000_000 ? 0 : 1).replace(/\.0$/, '');
+    return `$${val}M`;
+  }
+  if (amount >= 1_000) {
+    const val = (amount / 1_000).toFixed(amount >= 10_000 ? 1 : 1).replace(/\.0$/, '');
+    return `$${val}K`;
+  }
+  return `$${Number.isInteger(amount) ? amount : amount.toFixed(2).replace(/\.00$/, '')}`;
+}
+
+function formatClientLocalTime(offsetFromUtcMillis, nowMs = Date.now()) {
+  if (typeof offsetFromUtcMillis !== 'number' || !Number.isFinite(offsetFromUtcMillis)) return '';
+  const local = new Date(nowMs + offsetFromUtcMillis);
+  if (Number.isNaN(local.getTime())) return '';
+  const hour24 = local.getUTCHours();
+  const minute = String(local.getUTCMinutes()).padStart(2, '0');
+  const ampm = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 || 12;
+  return `${hour12}:${minute} ${ampm}`;
+}
+
+function formatRelativePast(isoOrMs, nowMs = Date.now()) {
+  if (isoOrMs == null || isoOrMs === '') return '';
+  const ts = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(String(isoOrMs));
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.round((nowMs - ts) / 1000));
+  if (diffSec < 60) return 'baru saja';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} menit lalu`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr} jam lalu`;
+  const diffDay = Math.floor(diffHr / 24);
+  return `${diffDay} hari lalu`;
+}
+
+function formatMemberSince(dateStr) {
+  if (!dateStr) return '';
+  const d = new Date(String(dateStr));
+  if (Number.isNaN(d.getTime())) return '';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  return `${months[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+}
+
+export function formatTelegramJobMessage(job, nowMs = Date.now()) {
   const safeJob = job || {};
+  const detail = safeJob.detail || null;
+  const clientDetail = detail?.client || null;
+  const activity = detail?.activity || null;
   const lines = [];
 
   lines.push(
@@ -185,6 +234,17 @@ export function formatTelegramJobMessage(job) {
   }
   if (durationParts.length > 0) {
     details.push(`⏱ <b>Durasi:</b> ${durationParts.join(' • ')}`);
+  }
+
+  if (detail && detail.requiredConnects != null) {
+    const availPart = detail.availableConnects != null
+      ? ` (<i>tersedia: ${detail.availableConnects}</i>)`
+      : '';
+    details.push(`🪙 <b>Connects:</b> ${detail.requiredConnects} Connects${availPart}`);
+  }
+
+  if (detail && typeof detail.numberOfPositionsToHire === 'number' && detail.numberOfPositionsToHire > 1) {
+    details.push(`👥 <b>Dibutuhkan:</b> ${detail.numberOfPositionsToHire} freelancer`);
   }
 
   const hasCount = typeof safeJob.proposalCount === 'number' && !Number.isNaN(safeJob.proposalCount);
@@ -221,10 +281,111 @@ export function formatTelegramJobMessage(job) {
   const clientParts = [];
   if (safeJob.paymentVerified === true) clientParts.push('✅ Payment verified');
   else if (safeJob.paymentVerified === false) clientParts.push('⚠️ Payment unverified');
-  if (safeJob.clientRating) clientParts.push(`⭐ ${escapeHtml(safeJob.clientRating)}`);
-  if (safeJob.clientLocation) clientParts.push(`📍 ${escapeHtml(safeJob.clientLocation)}`);
+  if (clientDetail?.phoneVerified === true) clientParts.push('📱 Phone verified');
+  if (safeJob.clientRating) {
+    const feedbackPart = clientDetail?.feedbackCount > 0 ? ` (${clientDetail.feedbackCount} ulasan)` : '';
+    clientParts.push(`⭐ ${escapeHtml(safeJob.clientRating)}${feedbackPart}`);
+  }
+
+  const locationCountry = safeJob.clientLocation || clientDetail?.country || '';
+  const locationCity = clientDetail?.city || '';
+  if (locationCity || locationCountry) {
+    const place = [locationCity, locationCountry]
+      .filter(Boolean)
+      .filter((part, idx, arr) => arr.findIndex((p) => p.toLowerCase() === part.toLowerCase()) === idx)
+      .join(', ');
+    const localTime = formatClientLocalTime(clientDetail?.offsetFromUtcMillis, nowMs);
+    clientParts.push(`📍 ${escapeHtml(place)}${localTime ? ` (${localTime})` : ''}`);
+  }
+
   if (clientParts.length > 0) {
     clientAndSkills.push(`👤 <b>Client:</b> ${clientParts.join(' • ')}`);
+  }
+
+  if (clientDetail) {
+    const infoParts = [];
+    if (typeof clientDetail.totalSpent === 'number' && clientDetail.totalSpent > 0) {
+      infoParts.push(`${formatUsdCompact(clientDetail.totalSpent)} spent`);
+    }
+    if (typeof clientDetail.postedCount === 'number' && clientDetail.postedCount > 0) {
+      infoParts.push(`${clientDetail.postedCount} job posted`);
+    }
+    if (typeof clientDetail.hireRatePercent === 'number') {
+      infoParts.push(`${clientDetail.hireRatePercent}% hire rate`);
+    }
+    if (typeof clientDetail.openCount === 'number' && clientDetail.openCount > 0) {
+      infoParts.push(`${clientDetail.openCount} open`);
+    }
+    if (typeof clientDetail.avgHourlyRate === 'number' && clientDetail.avgHourlyRate > 0) {
+      infoParts.push(`Avg $${Number.isInteger(clientDetail.avgHourlyRate) ? clientDetail.avgHourlyRate : clientDetail.avgHourlyRate.toFixed(2)}/hr`);
+    }
+    const memberSince = formatMemberSince(clientDetail.memberSince);
+    if (memberSince) {
+      infoParts.push(`Member since ${memberSince}`);
+    }
+    if (infoParts.length === 0 && detail.isFirstJobPost) {
+      infoParts.push('Client baru (job pertama)');
+    } else if (detail.isFirstJobPost && clientDetail.postedCount == null) {
+      infoParts.unshift('Client baru (job pertama)');
+    }
+    if (infoParts.length > 0) {
+      clientAndSkills.push(`💼 <b>Info Client:</b> ${escapeHtml(infoParts.join(' • '))}`);
+    }
+  }
+
+  if (activity) {
+    const actParts = [];
+    if (typeof activity.totalApplicants === 'number') {
+      actParts.push(`Pelamar: ${activity.totalApplicants}`);
+    }
+    if (typeof activity.interviews === 'number') {
+      actParts.push(`Interview: ${activity.interviews}`);
+    }
+    if (typeof activity.invitesSent === 'number') {
+      const pendingPart = typeof activity.unansweredInvites === 'number' && activity.unansweredInvites > 0
+        ? ` (pending ${activity.unansweredInvites})`
+        : '';
+      actParts.push(`Invites: ${activity.invitesSent}${pendingPart}`);
+    }
+    if (typeof activity.hires === 'number') {
+      actParts.push(`Hires: ${activity.hires}`);
+    }
+    if (actParts.length > 0) {
+      clientAndSkills.push(`📊 <b>Aktivitas Job:</b> ${escapeHtml(actParts.join(' • '))}`);
+    }
+
+    if (activity.bidRange) {
+      const br = activity.bidRange;
+      const rangeParts = [];
+      if (br.min != null && br.max != null) {
+        rangeParts.push(`$${br.min} – $${br.max}`);
+      }
+      if (br.avg != null) {
+        rangeParts.push(`avg $${br.avg}`);
+      }
+      if (rangeParts.length > 0) {
+        clientAndSkills.push(`💵 <b>Bid Range:</b> ${escapeHtml(rangeParts.join(' • '))}`);
+      }
+    }
+
+    if (activity.lastViewedAt) {
+      const rel = formatRelativePast(activity.lastViewedAt, nowMs);
+      const clock = formatTimeHMS(Date.parse(activity.lastViewedAt));
+      if (rel || clock) {
+        const text = rel && clock ? `${rel} (${clock})` : (rel || clock);
+        clientAndSkills.push(`👁 <b>Terakhir dilihat client:</b> ${escapeHtml(text)}`);
+      }
+    }
+  }
+
+  if (detail && Array.isArray(detail.questions) && detail.questions.length > 0) {
+    clientAndSkills.push(`❓ <b>Pertanyaan screening:</b> ${detail.questions.length} pertanyaan`);
+  }
+
+  if (detail && Array.isArray(detail.qualifications?.unmatchedLabels) && detail.qualifications.unmatchedLabels.length > 0) {
+    clientAndSkills.push(
+      `⚠️ <b>Kualifikasi belum cocok:</b> ${escapeHtml(detail.qualifications.unmatchedLabels.join(', '))}`
+    );
   }
 
   if (Array.isArray(safeJob.skills) && safeJob.skills.length > 0) {

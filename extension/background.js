@@ -21,6 +21,10 @@ import {
   resolvePostedTimestamp
 } from './lib/logic.js';
 import {
+  extractJobDetailFromHtml,
+  mergeJobWithDetail
+} from './lib/job-detail.js';
+import {
   consumeNotificationUrl,
   dispatchAlerts,
   playAlertSound,
@@ -36,6 +40,8 @@ const SETTINGS_KEY = 'radarSettings';
 const STALE_CHECK_MS = 70_000;
 const TAB_LOAD_TIMEOUT_MS = 25_000;
 const MAX_STORED_LATEST_JOBS = 50;
+const MAX_DETAIL_FETCHES_PER_CHECK = 5;
+const DETAIL_FETCH_TIMEOUT_MS = 10_000;
 
 let pendingRecoveredTabId = null;
 
@@ -628,6 +634,80 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   };
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchJobDetailInTab(tabId, jobUrl) {
+  const url = String(jobUrl || '').trim();
+  if (!url.startsWith('https://www.upwork.com/')) return null;
+
+  try {
+    const results = await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [url, DETAIL_FETCH_TIMEOUT_MS],
+      func: async (targetUrl, timeoutMs) => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const response = await fetch(targetUrl, {
+            method: 'GET',
+            credentials: 'include',
+            headers: {
+              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+            },
+            signal: controller.signal
+          });
+          if (!response.ok) {
+            return { ok: false, status: response.status, html: '' };
+          }
+          const html = await response.text();
+          return { ok: true, status: response.status, html };
+        } catch (err) {
+          return { ok: false, error: String(err?.message || err), html: '' };
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+    });
+
+    const payload = results?.[0]?.result;
+    if (!payload?.ok || !payload.html) return null;
+    return extractJobDetailFromHtml(payload.html);
+  } catch {
+    return null;
+  }
+}
+
+async function enrichNewJobsWithDetails(tabId, jobs) {
+  if (!Array.isArray(jobs) || jobs.length === 0 || tabId == null) {
+    return jobs;
+  }
+
+  const enriched = [];
+  for (let i = 0; i < jobs.length; i += 1) {
+    const job = jobs[i];
+    if (i >= MAX_DETAIL_FETCHES_PER_CHECK) {
+      enriched.push(job);
+      continue;
+    }
+
+    if (i > 0) {
+      const jitterDelayMs = 800 + Math.round(Math.random() * 700);
+      await sleep(jitterDelayMs);
+    }
+
+    try {
+      const detail = await fetchJobDetailInTab(tabId, job.url);
+      enriched.push(detail ? mergeJobWithDetail(job, detail) : job);
+    } catch {
+      enriched.push(job);
+    }
+  }
+
+  return enriched;
+}
+
 async function completeSuccessfulCheck({
   openedTabId,
   rawScrapedJobs,
@@ -684,7 +764,10 @@ async function completeSuccessfulCheck({
 
   let alertResults = null;
   if (filteredNewJobs.length > 0) {
-    alertResults = await dispatchAlerts(filteredNewJobs, settings);
+    const jobsToAlert = openedTabId != null
+      ? await enrichNewJobsWithDetails(openedTabId, filteredNewJobs).catch(() => filteredNewJobs)
+      : filteredNewJobs;
+    alertResults = await dispatchAlerts(jobsToAlert, settings);
   }
 
   const nextUnread = wasBaseline ? 0 : (currentState.unreadCount || 0) + filteredNewJobs.length;
@@ -1152,7 +1235,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           clientLocation: 'Indonesia',
           skills: ['JavaScript', 'Node.js', 'React', 'TypeScript', 'Chrome Extension', 'REST API'],
           description: 'Ini adalah contoh pesan notifikasi detail dari ekstensi Upwork Feed Radar. Jika pesan ini tampil rapi dengan tombol Buka Job di bawah, berarti integrasi Telegram sudah siap digunakan!',
-          isHiringNow: true
+          isHiringNow: true,
+          detail: {
+            requiredConnects: 9,
+            availableConnects: 86,
+            numberOfPositionsToHire: 1,
+            questions: ['Ceritakan pengalaman Anda dengan Chrome Extension MV3?'],
+            isFirstJobPost: false,
+            client: {
+              paymentVerified: true,
+              phoneVerified: true,
+              city: 'Sydney',
+              country: 'Australia',
+              offsetFromUtcMillis: 39_600_000,
+              postedCount: 12,
+              openCount: 1,
+              totalJobsWithHires: 9,
+              hireRatePercent: 75,
+              totalSpent: 12500,
+              avgHourlyRate: 45,
+              rating: 5.0,
+              feedbackCount: 8,
+              memberSince: '2024-05-10T00:00:00.000Z'
+            },
+            activity: {
+              totalApplicants: 2,
+              interviews: 1,
+              invitesSent: 2,
+              unansweredInvites: 1,
+              hires: 0,
+              lastViewedAt: new Date(nowTs - 12 * 60_000).toISOString(),
+              bidRange: { min: 40, avg: 55, max: 70 }
+            },
+            qualifications: {
+              total: 6,
+              matched: 6,
+              unmatchedLabels: []
+            }
+          }
         }];
         return await sendTelegramAlert(sample, token, chatId);
       }

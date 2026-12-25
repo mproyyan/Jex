@@ -100,4 +100,61 @@ assert.deepEqual(notice.reply_markup, {
 const noticeNoBtn = formatTelegramSystemNotice('Info', ['Line 1']);
 assert.equal(noticeNoBtn.reply_markup, undefined);
 
+// Enriched job with SSR detail payload
+const nowRefMs = Date.parse('2026-12-25T15:30:00.000Z');
+const enriched = formatTelegramJobMessage(
+  {
+    ...job,
+    clientLocation: 'Australia',
+    detail: {
+      requiredConnects: 15,
+      availableConnects: 107,
+      numberOfPositionsToHire: 2,
+      questions: ['Q1', 'Q2'],
+      isFirstJobPost: false,
+      client: {
+        paymentVerified: true,
+        phoneVerified: true,
+        city: 'Sydney',
+        country: 'AUS',
+        offsetFromUtcMillis: 39_600_000,
+        postedCount: 10,
+        openCount: 1,
+        totalJobsWithHires: 8,
+        hireRatePercent: 80,
+        totalSpent: 12500,
+        avgHourlyRate: 42,
+        feedbackCount: 7,
+        memberSince: '2023-04-15T00:00:00.000Z'
+      },
+      activity: {
+        totalApplicants: 12,
+        interviews: 3,
+        invitesSent: 4,
+        unansweredInvites: 1,
+        hires: 1,
+        lastViewedAt: '2026-12-25T12:30:00.000Z',
+        bidRange: { min: 30, avg: 50, max: 75 }
+      },
+      qualifications: {
+        total: 6,
+        matched: 5,
+        unmatchedLabels: ['Job Success Score (At least 90%)']
+      }
+    }
+  },
+  nowRefMs
+);
+assert.ok(enriched.text.includes('🪙 <b>Connects:</b> 15 Connects (<i>tersedia: 107</i>)'));
+assert.ok(enriched.text.includes('👥 <b>Dibutuhkan:</b> 2 freelancer'));
+assert.ok(enriched.text.includes('📱 Phone verified'));
+assert.ok(enriched.text.includes('⭐ 4.9 (7 ulasan)'));
+assert.ok(enriched.text.includes('📍 Sydney, Australia (2:30 AM)'));
+assert.ok(enriched.text.includes('💼 <b>Info Client:</b> $12.5K spent • 10 job posted • 80% hire rate • 1 open • Avg $42/hr • Member since Apr 15, 2023'));
+assert.ok(enriched.text.includes('📊 <b>Aktivitas Job:</b> Pelamar: 12 • Interview: 3 • Invites: 4 (pending 1) • Hires: 1'));
+assert.ok(enriched.text.includes('💵 <b>Bid Range:</b> $30 – $75 • avg $50'));
+assert.ok(enriched.text.includes('👁 <b>Terakhir dilihat client:</b> 3 jam lalu'));
+assert.ok(enriched.text.includes('❓ <b>Pertanyaan screening:</b> 2 pertanyaan'));
+assert.ok(enriched.text.includes('⚠️ <b>Kualifikasi belum cocok:</b> Job Success Score (At least 90%)'));
+
 console.log('ALL notifier tests passed!');
