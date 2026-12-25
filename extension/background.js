@@ -647,6 +647,7 @@ async function fetchJobDetailInTab(tabId, jobUrl) {
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
+      world: 'MAIN',
       args: [url, DETAIL_FETCH_TIMEOUT_MS],
       func: async (targetUrl, timeoutMs) => {
         const controller = new AbortController();
@@ -661,7 +662,12 @@ async function fetchJobDetailInTab(tabId, jobUrl) {
             signal: controller.signal
           });
           if (!response.ok) {
-            return { ok: false, status: response.status, html: '' };
+            return {
+              ok: false,
+              status: response.status,
+              cfMitigated: response.headers.get('cf-mitigated') || '',
+              html: ''
+            };
           }
           const html = await response.text();
           return { ok: true, status: response.status, html };
@@ -675,8 +681,9 @@ async function fetchJobDetailInTab(tabId, jobUrl) {
 
     const payload = results?.[0]?.result;
     if (!payload?.ok) {
+      const cfSuffix = payload?.cfMitigated ? ` (cf: ${payload.cfMitigated})` : '';
       const error = payload?.status
-        ? `HTTP ${payload.status}`
+        ? `HTTP ${payload.status}${cfSuffix}`
         : String(payload?.error || 'fetch gagal').slice(0, 60);
       return { detail: null, error };
     }
