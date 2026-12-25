@@ -110,7 +110,7 @@ const enriched = formatTelegramJobMessage(
       requiredConnects: 15,
       availableConnects: 107,
       numberOfPositionsToHire: 2,
-      questions: ['Q1', 'Q2'],
+      questions: ['Q1 & <detail>', 'Q2'],
       isFirstJobPost: false,
       client: {
         paymentVerified: true,
@@ -154,7 +154,7 @@ assert.ok(enriched.text.includes('💼 <b>Info Client:</b> $12.5K spent • 10 j
 assert.ok(enriched.text.includes('📊 <b>Aktivitas Job:</b> Pelamar: 12 • Interview: 3 • Invites: 4 (pending 1) • Hires: 1'));
 assert.ok(enriched.text.includes('💵 <b>Bid Range:</b> $30 – $75 • avg $50'));
 assert.ok(enriched.text.includes('👁 <b>Terakhir dilihat client:</b> 3 jam lalu'));
-assert.ok(enriched.text.includes('❓ <b>Pertanyaan screening:</b> 2 pertanyaan'));
+assert.ok(enriched.text.includes('❓ <b>Pertanyaan screening (2):</b>\n<blockquote expandable>1. Q1 &amp; &lt;detail&gt;\n2. Q2</blockquote>'));
 assert.ok(enriched.text.includes('⚠️ <b>Kualifikasi belum cocok:</b> Job Success Score (At least 90%)'));
 
 console.log('ALL notifier tests passed!');

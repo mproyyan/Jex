@@ -378,10 +378,6 @@ export function formatTelegramJobMessage(job, nowMs = Date.now()) {
     }
   }
 
-  if (detail && Array.isArray(detail.questions) && detail.questions.length > 0) {
-    clientAndSkills.push(`❓ <b>Pertanyaan screening:</b> ${detail.questions.length} pertanyaan`);
-  }
-
   if (detail && Array.isArray(detail.qualifications?.unmatchedLabels) && detail.qualifications.unmatchedLabels.length > 0) {
     clientAndSkills.push(
       `⚠️ <b>Kualifikasi belum cocok:</b> ${escapeHtml(detail.qualifications.unmatchedLabels.join(', '))}`
@@ -406,6 +402,19 @@ export function formatTelegramJobMessage(job, nowMs = Date.now()) {
     const snippet = truncateText(desc, MAX_TELEGRAM_DESC_LEN);
     lines.push('');
     lines.push(`📝 <b>Deskripsi:</b>\n<blockquote expandable>${escapeHtml(snippet)}</blockquote>`);
+  }
+
+  if (detail && Array.isArray(detail.questions) && detail.questions.length > 0) {
+    const shownQuestions = detail.questions
+      .slice(0, 8)
+      .map((q, idx) => `${idx + 1}. ${escapeHtml(truncateText(q, 200))}`);
+    if (detail.questions.length > 8) {
+      shownQuestions.push(`<i>...dan ${detail.questions.length - 8} pertanyaan lainnya.</i>`);
+    }
+    lines.push('');
+    lines.push(
+      `❓ <b>Pertanyaan screening (${detail.questions.length}):</b>\n<blockquote expandable>${shownQuestions.join('\n')}</blockquote>`
+    );
   }
 
   const url = String(safeJob.url || '').trim();

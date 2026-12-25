@@ -1240,7 +1240,10 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
             requiredConnects: 9,
             availableConnects: 86,
             numberOfPositionsToHire: 1,
-            questions: ['Ceritakan pengalaman Anda dengan Chrome Extension MV3?'],
+            questions: [
+              'Ceritakan pengalaman Anda dengan Chrome Extension MV3?',
+              'Kapan Anda bisa mulai mengerjakan proyek ini?'
+            ],
             isFirstJobPost: false,
             client: {
               paymentVerified: true,
