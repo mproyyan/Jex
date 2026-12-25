@@ -52,6 +52,7 @@ assert.ok(text.includes('<i>(+2)</i>'));
 assert.ok(text.includes('<blockquote expandable>'));
 assert.ok(text.includes('&lt;system&gt;'));
 assert.ok(text.includes('…</blockquote>'));
+assert.ok(text.includes('📎 <b>Data:</b> ⚠️ Fallback (My Feed)'));
 
 // Inline button URL
 assert.deepEqual(reply_markup, {
@@ -155,6 +156,14 @@ assert.ok(enriched.text.includes('📊 <b>Aktivitas Job:</b> Pelamar: 12 • Int
 assert.ok(enriched.text.includes('💵 <b>Bid Range:</b> $30 – $75 • avg $50'));
 assert.ok(enriched.text.includes('👁 <b>Terakhir dilihat client:</b> 3 jam lalu'));
 assert.ok(enriched.text.includes('❓ <b>Pertanyaan screening (2):</b>\n<blockquote expandable>1. Q1 &amp; &lt;detail&gt;\n2. Q2</blockquote>'));
+assert.ok(enriched.text.includes('📎 <b>Data:</b> ✅ Job Detail'));
+
+const fallbackWithReason = formatTelegramJobMessage({
+  title: 'Fallback Reason Job',
+  detailStatus: 'fallback',
+  detailError: 'HTTP 403'
+});
+assert.ok(fallbackWithReason.text.includes('📎 <b>Data:</b> ⚠️ Fallback (My Feed — HTTP 403)'));
 assert.ok(enriched.text.includes('⚠️ <b>Kualifikasi belum cocok:</b> Job Success Score (At least 90%)'));
 
 console.log('ALL notifier tests passed!');

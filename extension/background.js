@@ -640,7 +640,9 @@ function sleep(ms) {
 
 async function fetchJobDetailInTab(tabId, jobUrl) {
   const url = String(jobUrl || '').trim();
-  if (!url.startsWith('https://www.upwork.com/')) return null;
+  if (!url.startsWith('https://www.upwork.com/')) {
+    return { detail: null, error: 'URL tidak valid' };
+  }
 
   try {
     const results = await chrome.scripting.executeScript({
@@ -672,10 +674,34 @@ async function fetchJobDetailInTab(tabId, jobUrl) {
     });
 
     const payload = results?.[0]?.result;
-    if (!payload?.ok || !payload.html) return null;
-    return extractJobDetailFromHtml(payload.html);
-  } catch {
-    return null;
+    if (!payload?.ok) {
+      const error = payload?.status
+        ? `HTTP ${payload.status}`
+        : String(payload?.error || 'fetch gagal').slice(0, 60);
+      return { detail: null, error };
+    }
+    if (!payload.html) {
+      return { detail: null, error: 'HTML kosong' };
+    }
+
+    const detail = extractJobDetailFromHtml(payload.html);
+    if (!detail) {
+      const lowerHtml = payload.html.slice(0, 4000).toLowerCase();
+      const isCloudflare =
+        lowerHtml.includes('just a moment') ||
+        lowerHtml.includes('attention required') ||
+        lowerHtml.includes('tunggu sebentar') ||
+        lowerHtml.includes('cf-turnstile') ||
+        lowerHtml.includes('challenge-stage');
+      return {
+        detail: null,
+        error: isCloudflare ? 'Cloudflare challenge' : '__NUXT_DATA__ tidak ditemukan'
+      };
+    }
+
+    return { detail, error: '' };
+  } catch (err) {
+    return { detail: null, error: String(err?.message || 'gagal fetch').slice(0, 60) };
   }
 }
 
@@ -688,7 +714,11 @@ async function enrichNewJobsWithDetails(tabId, jobs) {
   for (let i = 0; i < jobs.length; i += 1) {
     const job = jobs[i];
     if (i >= MAX_DETAIL_FETCHES_PER_CHECK) {
-      enriched.push(job);
+      enriched.push({
+        ...job,
+        detailStatus: 'fallback',
+        detailError: `batas maks ${MAX_DETAIL_FETCHES_PER_CHECK} detail/cek`
+      });
       continue;
     }
 
@@ -698,10 +728,26 @@ async function enrichNewJobsWithDetails(tabId, jobs) {
     }
 
     try {
-      const detail = await fetchJobDetailInTab(tabId, job.url);
-      enriched.push(detail ? mergeJobWithDetail(job, detail) : job);
-    } catch {
-      enriched.push(job);
+      const { detail, error } = await fetchJobDetailInTab(tabId, job.url);
+      if (detail) {
+        enriched.push({
+          ...mergeJobWithDetail(job, detail),
+          detailStatus: 'detail',
+          detailError: ''
+        });
+      } else {
+        enriched.push({
+          ...job,
+          detailStatus: 'fallback',
+          detailError: error || 'detail tidak tersedia'
+        });
+      }
+    } catch (err) {
+      enriched.push({
+        ...job,
+        detailStatus: 'fallback',
+        detailError: String(err?.message || 'detail tidak tersedia').slice(0, 60)
+      });
     }
   }
 
@@ -1236,6 +1282,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           skills: ['JavaScript', 'Node.js', 'React', 'TypeScript', 'Chrome Extension', 'REST API'],
           description: 'Ini adalah contoh pesan notifikasi detail dari ekstensi Upwork Feed Radar. Jika pesan ini tampil rapi dengan tombol Buka Job di bawah, berarti integrasi Telegram sudah siap digunakan!',
           isHiringNow: true,
+          detailStatus: 'detail',
           detail: {
             requiredConnects: 9,
             availableConnects: 86,

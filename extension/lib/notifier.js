@@ -417,6 +417,17 @@ export function formatTelegramJobMessage(job, nowMs = Date.now()) {
     );
   }
 
+  if (safeJob.detail || safeJob.detailStatus === 'detail') {
+    lines.push('');
+    lines.push('📎 <b>Data:</b> ✅ Job Detail');
+  } else {
+    const reason = String(safeJob.detailError || '').trim();
+    lines.push('');
+    lines.push(
+      `📎 <b>Data:</b> ⚠️ Fallback (My Feed${reason ? ` — ${escapeHtml(truncateText(reason, 80))}` : ''})`
+    );
+  }
+
   const url = String(safeJob.url || '').trim();
   const reply_markup = /^https?:\/\//i.test(url)
     ? {
