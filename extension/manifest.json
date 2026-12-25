@@ -5,6 +5,7 @@
   "description": "Pantau job terbaru di Upwork My Feed dari laptop lokal saat prime time dan kirim notifikasi instan (Chrome, suara, Telegram, Discord/Webhook).",
   "permissions": [
     "alarms",
+    "debugger",
     "notifications",
     "offscreen",
     "scripting",

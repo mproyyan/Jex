@@ -638,77 +638,254 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function hasCloudflareChallengeIndicators(title, html, cfMitigated = '') {
+  if (String(cfMitigated || '').trim()) {
+    return true;
+  }
+  const lowerTitle = String(title || '').toLowerCase();
+  const lowerSnippet = String(html || '').slice(0, 4000).toLowerCase();
+  return (
+    lowerTitle.includes('just a moment') ||
+    lowerTitle.includes('attention required') ||
+    lowerTitle.includes('tunggu sebentar') ||
+    lowerSnippet.includes('just a moment') ||
+    lowerSnippet.includes('attention required') ||
+    lowerSnippet.includes('tunggu sebentar') ||
+    lowerSnippet.includes('cf-turnstile') ||
+    lowerSnippet.includes('challenge-stage') ||
+    lowerSnippet.includes('challenge-running') ||
+    lowerSnippet.includes('verify you are human') ||
+    lowerSnippet.includes('verifikasi bahwa anda manusia')
+  );
+}
+
 async function fetchJobDetailInTab(tabId, jobUrl) {
   const url = String(jobUrl || '').trim();
   if (!url.startsWith('https://www.upwork.com/')) {
     return { detail: null, error: 'URL tidak valid' };
   }
 
+  let currentTabUrl = '';
   try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      world: 'MAIN',
-      args: [url, DETAIL_FETCH_TIMEOUT_MS],
-      func: async (targetUrl, timeoutMs) => {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const response = await fetch(targetUrl, {
-            method: 'GET',
-            credentials: 'include',
-            headers: {
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-            },
-            signal: controller.signal
-          });
-          if (!response.ok) {
-            return {
-              ok: false,
-              status: response.status,
-              cfMitigated: response.headers.get('cf-mitigated') || '',
-              html: ''
-            };
-          }
-          const html = await response.text();
-          return { ok: true, status: response.status, html };
-        } catch (err) {
-          return { ok: false, error: String(err?.message || err), html: '' };
-        } finally {
-          clearTimeout(timer);
-        }
+    const tab = await chrome.tabs.get(tabId);
+    currentTabUrl = String(tab?.url || '');
+  } catch (err) {
+    console.warn('[JobDetail][CDP] Failed to read tab info', {
+      tabId,
+      targetJobUrl: url,
+      error: String(err?.message || err)
+    });
+    return { detail: null, error: 'Tab tidak ditemukan' };
+  }
+
+  console.info('[JobDetail][CDP] Starting detail fetch', {
+    tabId,
+    currentTabUrl,
+    targetJobUrl: url
+  });
+
+  const debuggee = { tabId };
+  let attached = false;
+
+  try {
+    try {
+      await chrome.debugger.attach(debuggee, '1.3');
+      attached = true;
+      console.info('[JobDetail][CDP] Debugger attached', { tabId });
+    } catch (err) {
+      const msg = String(err?.message || err);
+      console.warn('[JobDetail][CDP] Debugger attach failed', {
+        tabId,
+        currentTabUrl,
+        targetJobUrl: url,
+        error: msg
+      });
+      const alreadyAttached = /already attached|another debugger/i.test(msg);
+      return {
+        detail: null,
+        error: alreadyAttached ? 'Debugger sudah terpasang di tab' : msg.slice(0, 60)
+      };
+    }
+
+    const expression = `(async () => {
+      const targetUrl = ${JSON.stringify(url)};
+      const timeoutMs = ${JSON.stringify(DETAIL_FETCH_TIMEOUT_MS)};
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(targetUrl, {
+          method: 'GET',
+          credentials: 'include',
+          headers: {
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+          },
+          signal: controller.signal
+        });
+        const cfMitigated = response.headers.get('cf-mitigated') || '';
+        const html = await response.text();
+        const titleMatch = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
+        const title = titleMatch ? titleMatch[1].replace(/\\s+/g, ' ').trim().slice(0, 120) : '';
+        return {
+          ok: response.ok,
+          status: response.status,
+          url: response.url || targetUrl,
+          cfMitigated,
+          title,
+          html,
+          error: response.ok ? '' : ('HTTP ' + response.status)
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          status: 0,
+          url: targetUrl,
+          cfMitigated: '',
+          title: '',
+          html: '',
+          error: String(err && err.message ? err.message : err)
+        };
+      } finally {
+        clearTimeout(timer);
       }
+    })()`;
+
+    let evalResult;
+    try {
+      evalResult = await chrome.debugger.sendCommand(
+        debuggee,
+        'Runtime.evaluate',
+        {
+          expression,
+          awaitPromise: true,
+          returnByValue: true,
+          userGesture: true
+        }
+      );
+    } catch (err) {
+      const msg = String(err?.message || err);
+      console.warn('[JobDetail][CDP] Runtime.evaluate failed', {
+        tabId,
+        targetJobUrl: url,
+        error: msg
+      });
+      return { detail: null, error: msg.slice(0, 60) };
+    }
+
+    if (evalResult?.exceptionDetails) {
+      const exDesc =
+        evalResult.exceptionDetails.exception?.description ||
+        evalResult.exceptionDetails.text ||
+        'Runtime.evaluate exception';
+      console.warn('[JobDetail][CDP] Runtime.evaluate exception', {
+        tabId,
+        targetJobUrl: url,
+        error: exDesc
+      });
+      return { detail: null, error: String(exDesc).slice(0, 60) };
+    }
+
+    const payload = evalResult?.result?.value;
+    if (!payload || typeof payload !== 'object') {
+      console.warn('[JobDetail][CDP] Missing evaluation result', {
+        tabId,
+        targetJobUrl: url,
+        resultType: evalResult?.result?.type || 'unknown'
+      });
+      return { detail: null, error: 'Hasil evaluasi kosong' };
+    }
+
+    const htmlLength = typeof payload.html === 'string' ? payload.html.length : 0;
+    console.info('[JobDetail][CDP] Fetch response', {
+      tabId,
+      currentTabUrl,
+      targetJobUrl: url,
+      ok: payload.ok,
+      status: payload.status,
+      responseUrl: payload.url,
+      cfMitigated: payload.cfMitigated,
+      title: payload.title,
+      htmlLength,
+      fetchError: payload.error || ''
     });
 
-    const payload = results?.[0]?.result;
-    if (!payload?.ok) {
-      const cfSuffix = payload?.cfMitigated ? ` (cf: ${payload.cfMitigated})` : '';
-      const error = payload?.status
-        ? `HTTP ${payload.status}${cfSuffix}`
-        : String(payload?.error || 'fetch gagal').slice(0, 60);
+    const isCloudflare = hasCloudflareChallengeIndicators(
+      payload.title,
+      payload.html,
+      payload.cfMitigated
+    );
+
+    if (!payload.ok) {
+      if (isCloudflare) {
+        const error = payload.status ? `Cloudflare challenge (HTTP ${payload.status})` : 'Cloudflare challenge';
+        console.warn('[JobDetail][CDP] Blocked by Cloudflare challenge', {
+          tabId,
+          status: payload.status,
+          cfMitigated: payload.cfMitigated,
+          title: payload.title
+        });
+        return { detail: null, error };
+      }
+      const error = payload.status
+        ? `HTTP ${payload.status}`
+        : String(payload.error || 'fetch gagal').slice(0, 60);
       return { detail: null, error };
     }
+
     if (!payload.html) {
+      console.warn('[JobDetail][CDP] Empty HTML body', { tabId, targetJobUrl: url, status: payload.status });
       return { detail: null, error: 'HTML kosong' };
+    }
+
+    if (isCloudflare) {
+      console.warn('[JobDetail][CDP] Challenge page returned with HTTP 200', {
+        tabId,
+        status: payload.status,
+        cfMitigated: payload.cfMitigated,
+        title: payload.title
+      });
+      return { detail: null, error: 'Cloudflare challenge' };
     }
 
     const detail = extractJobDetailFromHtml(payload.html);
     if (!detail) {
-      const lowerHtml = payload.html.slice(0, 4000).toLowerCase();
-      const isCloudflare =
-        lowerHtml.includes('just a moment') ||
-        lowerHtml.includes('attention required') ||
-        lowerHtml.includes('tunggu sebentar') ||
-        lowerHtml.includes('cf-turnstile') ||
-        lowerHtml.includes('challenge-stage');
-      return {
-        detail: null,
-        error: isCloudflare ? 'Cloudflare challenge' : '__NUXT_DATA__ tidak ditemukan'
-      };
+      console.warn('[JobDetail][CDP] Parsing failed (__NUXT_DATA__ not found)', {
+        tabId,
+        targetJobUrl: url,
+        title: payload.title,
+        htmlLength
+      });
+      return { detail: null, error: '__NUXT_DATA__ tidak ditemukan' };
     }
 
+    console.info('[JobDetail][CDP] Parsing succeeded', {
+      tabId,
+      targetJobUrl: url,
+      requiredConnects: detail.requiredConnects,
+      totalApplicants: detail.activity?.totalApplicants ?? null,
+      city: detail.client?.city || null,
+      country: detail.client?.country || null
+    });
     return { detail, error: '' };
   } catch (err) {
-    return { detail: null, error: String(err?.message || 'gagal fetch').slice(0, 60) };
+    const msg = String(err?.message || 'gagal fetch');
+    console.warn('[JobDetail][CDP] Unexpected error', {
+      tabId,
+      targetJobUrl: url,
+      error: msg
+    });
+    return { detail: null, error: msg.slice(0, 60) };
+  } finally {
+    if (attached) {
+      try {
+        await chrome.debugger.detach(debuggee);
+        console.info('[JobDetail][CDP] Debugger detached', { tabId });
+      } catch (err) {
+        console.warn('[JobDetail][CDP] Debugger detach failed', {
+          tabId,
+          error: String(err?.message || err)
+        });
+      }
+    }
   }
 }
 
