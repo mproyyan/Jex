@@ -1,15 +1,12 @@
 import {
   DEFAULT_MAX_SEEN,
   DEFAULT_SETTINGS,
-  DETAIL_FETCH_MAX_ATTEMPTS,
-  DETAIL_FETCH_RETRY_DELAY_MS,
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
   addTrackedTabId,
   buildIncognitoJobDetailUrl,
   computeNextDelayMinutes,
   diffJobs,
-  fetchWithStaticRetry,
   formatDurationShort,
   formatTimeHMS,
   getCandidateRecoveryTabIds,
@@ -45,6 +42,9 @@ const MAX_STORED_LATEST_JOBS = 50;
 const MAX_DETAIL_FETCH_PER_RUN = 5;
 
 let pendingRecoveredTabId = null;
+
+// Tab detail job yang sengaja dipertahankan setelah seluruh percobaan gagal.
+const retainedDetailTabIds = new Set();
 
 const DEFAULT_STATE = {
   isMonitoring: false,
@@ -212,7 +212,12 @@ async function closeAllOtherUpworkTabs(keepTabId, trackedTabIds = []) {
   try {
     const allTabs = await chrome.tabs.query({});
     for (const tab of allTabs) {
-      if (tab.id != null && tab.id !== keepTabId && isUpworkDomainUrl(tab.url)) {
+      if (
+        tab.id != null &&
+        tab.id !== keepTabId &&
+        !retainedDetailTabIds.has(tab.id) &&
+        isUpworkDomainUrl(tab.url)
+      ) {
         idsToClose.add(tab.id);
       }
     }
@@ -222,7 +227,7 @@ async function closeAllOtherUpworkTabs(keepTabId, trackedTabIds = []) {
 
   const tracked = Array.isArray(trackedTabIds) ? trackedTabIds : [];
   for (const id of tracked) {
-    if (id == null || id === keepTabId || idsToClose.has(id)) continue;
+    if (id == null || id === keepTabId || retainedDetailTabIds.has(id) || idsToClose.has(id)) continue;
     try {
       const tab = await chrome.tabs.get(id);
       if (tab?.id != null && isUpworkOrChallengeUrl(tab.url)) {
@@ -739,58 +744,82 @@ async function scrapeJobDetailInTab(tabId, { isLoggedInMode = false } = {}) {
   return payload;
 }
 
-async function fetchJobDetailViaIncognitoOnce(job) {
+async function fetchJobDetailWithRetries(job, mode) {
   const detailUrl = buildIncognitoJobDetailUrl(job);
   if (!detailUrl) {
     return { ok: false, reason: 'URL detail job tidak valid.' };
   }
 
-  let win = null;
-  try {
-    win = await chrome.windows.create({
-      url: detailUrl,
-      incognito: true,
-      focused: false
-    });
-    const tabId = win?.tabs?.[0]?.id;
-    if (tabId == null) {
-      return { ok: false, reason: 'Gagal membuka tab incognito untuk detail job.' };
+  // Kedua mode menggunakan alur yang sama: maksimal empat tab percobaan,
+  // tab lama tetap terbuka selama retry, dan baru ditutup jika ada sukses.
+  const maxAttempts = 4;
+  const attemptTabIds = [];
+  let lastResult = { ok: false, reason: 'Detail job gagal diambil.' };
+  const isIncognito = mode === 'incognito';
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    let tabId = null;
+
+    try {
+      if (isIncognito) {
+        const win = await chrome.windows.create({
+          url: detailUrl,
+          incognito: true,
+          focused: false
+        });
+        tabId = win?.tabs?.[0]?.id ?? null;
+      } else {
+        const tab = await chrome.tabs.create({ url: detailUrl, active: false });
+        tabId = tab?.id ?? null;
+      }
+
+      if (tabId == null) {
+        lastResult = {
+          ok: false,
+          reason: `Gagal membuka tab ${isIncognito ? 'incognito' : 'normal'} untuk detail job.`
+        };
+      } else {
+        attemptTabIds.push(tabId);
+        const result = await scrapeJobDetailInTab(tabId, {
+          isLoggedInMode: !isIncognito
+        });
+
+        if (result?.ok && result.detail) {
+          // Tutup seluruh tab milik rangkaian percobaan job ini hanya setelah
+          // detail berhasil diperoleh.
+          await Promise.allSettled(attemptTabIds.map((id) => chrome.tabs.remove(id)));
+          for (const id of attemptTabIds) retainedDetailTabIds.delete(id);
+          return result;
+        }
+
+        lastResult = result || { ok: false, reason: 'Tidak ada hasil dari parser detail job.' };
+      }
+    } catch (err) {
+      lastResult = {
+        ok: false,
+        reason: String(err?.message || err || `Gagal membuka tab detail job (${mode}).`)
+      };
     }
 
-    return await scrapeJobDetailInTab(tabId, { isLoggedInMode: false });
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err || 'Gagal membuka window incognito.') };
-  } finally {
-    if (win?.id != null) {
-      await chrome.windows.remove(win.id).catch(() => { });
+    if (attempt < maxAttempts) {
+      // Beri waktu 3 detik sebelum membuka URL yang sama di tab baru.
+      // Tab sebelumnya (termasuk tab Cloudflare) sengaja tidak ditutup.
+      await new Promise((resolve) => setTimeout(resolve, 3_000));
     }
   }
-}
 
-async function fetchJobDetailViaNormalTabOnce(job) {
-  const detailUrl = buildIncognitoJobDetailUrl(job);
-  if (!detailUrl) {
-    return { ok: false, reason: 'URL detail job tidak valid.' };
-  }
+  // Semua percobaan gagal: tutup seluruh tab dari rangkaian percobaan job ini,
+  // lalu kembalikan hasil gagal agar enrichNewJobs memakai data fallback job.
+  await Promise.allSettled(attemptTabIds.map((id) => chrome.tabs.remove(id)));
+  for (const id of attemptTabIds) retainedDetailTabIds.delete(id);
 
-  let tab = null;
-  try {
-    tab = await chrome.tabs.create({
-      url: detailUrl,
-      active: false
-    });
-    if (tab?.id == null) {
-      return { ok: false, reason: 'Gagal membuka tab normal untuk detail job.' };
-    }
-
-    return await scrapeJobDetailInTab(tab.id, { isLoggedInMode: true });
-  } catch (err) {
-    return { ok: false, reason: String(err?.message || err || 'Gagal membuka tab detail job.') };
-  } finally {
-    if (tab?.id != null) {
-      await chrome.tabs.remove(tab.id).catch(() => { });
-    }
-  }
+  return {
+    ...lastResult,
+    ok: false,
+    abortBatch: false,
+    attempts: maxAttempts,
+    retainedTabIds: []
+  };
 }
 
 async function enrichNewJobs(newJobs, settings) {
@@ -838,14 +867,9 @@ async function enrichNewJobs(newJobs, settings) {
       statusMessage: `Mengambil detail job baru via ${modeLabel} (${i + 1}/${targetCount})...`
     });
 
-    const fetcher = mode === 'normal'
-      ? () => fetchJobDetailViaNormalTabOnce(job)
-      : () => fetchJobDetailViaIncognitoOnce(job);
-
-    const res = await fetchWithStaticRetry(fetcher, {
-      maxAttempts: DETAIL_FETCH_MAX_ATTEMPTS,
-      retryDelayMs: DETAIL_FETCH_RETRY_DELAY_MS
-    });
+    // Mode normal dan incognito memakai strategi retry serta pengelolaan tab
+    // yang identik; perbedaannya hanya cara membuka tab dan status login.
+    const res = await fetchJobDetailWithRetries(job, mode);
 
     if (res.ok && res.detail) {
       const merged = mergeJobWithDetail(job, res.detail);
