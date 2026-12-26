@@ -339,7 +339,223 @@ assert.deepEqual(air3Jobs[0].skills, ['Vue.js', 'TypeScript']);
 assert.equal(air3Jobs[0].paymentVerified, true);
 assert.equal(air3Jobs[0].clientLocation, 'United States');
 
-console.log(`ALL parser tests passed! (${jobs.length} jobs extracted cleanly)`);
+// Drawer detail parsing test against real sidebar.html fixture
+const sidebarHtml = fs.readFileSync(path.join(rootDir, 'sidebar.html'), 'utf8');
+const sidebarDoc = buildDom(sidebarHtml);
+const sidebarDetail = JSON.parse(JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromDrawer(sidebarDoc)));
+
+assert.ok(sidebarDetail, 'Expected sidebarDetail to be extracted from sidebar.html');
+assert.equal(sidebarDetail.jobId, '2136753562284582953');
+assert.equal(
+  sidebarDetail.url,
+  'https://www.upwork.com/jobs/~022136753562284582953?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed'
+);
+assert.equal(sidebarDetail.title, 'Beta software development');
+assert.equal(sidebarDetail.postedText, 'Posted 1 hour ago');
+assert.equal(sidebarDetail.locationScope, 'Worldwide');
+assert.equal(sidebarDetail.connectsRequired, 20);
+assert.equal(sidebarDetail.availableConnects, 86);
+assert.equal(sidebarDetail.projectType, 'Ongoing project');
+assert.equal(sidebarDetail.budget, 'Fixed-price: $5,000.00');
+assert.equal(sidebarDetail.experienceLevel, 'Intermediate');
+assert.equal(sidebarDetail.proposalsTier, '50+');
+assert.equal(sidebarDetail.interviewsCount, 0);
+assert.equal(sidebarDetail.invitesSent, 0);
+assert.equal(sidebarDetail.unansweredInvites, 0);
+assert.equal(sidebarDetail.hiresCount, 0);
+assert.equal(sidebarDetail.lastViewedByClient, '1 hour ago');
+assert.equal(sidebarDetail.paymentVerified, true);
+assert.equal(sidebarDetail.phoneVerified, true);
+assert.equal(sidebarDetail.clientReviewsText, '4.96 of 3 reviews');
+assert.equal(sidebarDetail.clientRating, '4.9');
+assert.equal(sidebarDetail.clientLocation, 'Canada');
+assert.equal(sidebarDetail.clientCity, 'Toronto');
+assert.equal(sidebarDetail.clientLocalTime, '7:08 PM');
+assert.equal(sidebarDetail.clientJobsPosted, '10 jobs posted');
+assert.equal(sidebarDetail.clientHireRate, '50% hire rate, 1 open job');
+assert.equal(sidebarDetail.clientTotalSpent, '$783 total spent');
+assert.equal(sidebarDetail.clientHires, '5 hires, 1 active');
+assert.equal(sidebarDetail.clientCompanyProfile, 'Media & Entertainment • Small company (2-9 people)');
+assert.equal(sidebarDetail.clientMemberSince, 'Member since Oct 21, 2025');
+assert.deepEqual(sidebarDetail.skills, ['JavaScript', 'HTML']);
+assert.equal(sidebarDetail.clientHistoryCount, 3);
+assert.equal(sidebarDetail.clientHistory.length, 2);
+assert.equal(
+  sidebarDetail.clientHistory[0].title,
+  'Minimalist High-End Product Showcase Website (Clean & Artistic Design)'
+);
+assert.equal(sidebarDetail.clientHistory[0].rating, '5.0');
+assert.ok(sidebarDetail.clientHistory[0].feedback.startsWith('Mei is one of the best clients'));
+assert.ok(!sidebarDetail.clientHistory[0].feedback.includes('more'), 'Truncation button leaked into feedback');
+assert.ok(!sidebarDetail.clientHistory[0].feedback.includes('5.00 stars'), 'Popper tooltip leaked into feedback');
+assert.equal(sidebarDetail.clientHistory[0].freelancerName, 'Gabriel C.');
+assert.equal(sidebarDetail.clientHistory[0].ratingToFreelancer, '5.0');
+assert.ok(sidebarDetail.clientHistory[0].feedbackToFreelancer.startsWith('Very happy with the final result.'));
+assert.ok(!sidebarDetail.clientHistory[0].feedbackToFreelancer.includes('more'));
+assert.equal(sidebarDetail.clientHistory[0].dateRange, 'May 2026 - Jul 2026');
+assert.equal(sidebarDetail.clientHistory[0].stats, 'Fixed-price $183.39');
+
+assert.equal(
+  sidebarDetail.clientHistory[1].title,
+  'Visual + Social Media Creative for Branding & Marketing'
+);
+assert.equal(sidebarDetail.clientHistory[1].rating, '4.8');
+assert.equal(sidebarDetail.clientHistory[1].feedback, '');
+assert.equal(sidebarDetail.clientHistory[1].freelancerName, 'Isha J.');
+assert.equal(sidebarDetail.clientHistory[1].ratingToFreelancer, '5.0');
+assert.ok(sidebarDetail.clientHistory[1].feedbackToFreelancer.startsWith('She demonstrated strong technical competence'));
+assert.equal(sidebarDetail.clientHistory[1].dateRange, 'Nov 2025 - Jan 2026');
+assert.equal(sidebarDetail.clientHistory[1].stats, 'Fixed-price');
+assert.ok(sidebarDetail.description.includes('LOOM'));
+
+// Ensure tooltip / popper junk never leaked into extracted fields
+const serializedDetail = JSON.stringify(sidebarDetail);
+assert.ok(!serializedDetail.includes('Upgrade to unlock'), 'Popper tooltip text leaked into detail');
+assert.ok(!serializedDetail.includes('Learn how this affects'), 'Payment popper tooltip leaked into detail');
+
+// Synthetic experienced-client drawer fixture
+const experiencedDrawerHtml = `
+  <div class="ngm-drawer-content">
+    <a data-test="job-details-slider-new-window" href="/jobs/~0221399999999999999?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed">Open</a>
+    <div data-ev-opening_uid="2139999999999999999">
+      <section class="air3-card-section">
+        <h4><span class="text-base">Staff Full-Stack Engineer</span></h4>
+        <div class="posted-on-line">Posted 3 minutes ago</div>
+        <p class="text-light-on-muted">United States only</p>
+        <div>Send a proposal for: <strong>16 Connects</strong></div>
+        <div>Available Connects: <strong>120</strong></div>
+      </section>
+      <section class="air3-card-section">
+        <div data-test="Description"><p class="multiline-text">Line one.\nLine two.</p></div>
+      </section>
+      <section class="air3-card-section">
+        <ul class="features">
+          <li><div data-cy="clock-hourly"></div><strong>$60.00 - $90.00</strong></li>
+          <li><div data-cy="expertise"></div><strong>Expert</strong></li>
+          <li><div data-cy="duration2"></div><strong>More than 6 months</strong></li>
+          <li><div data-cy="clock-timelog"></div><strong>30+ hrs/week</strong></li>
+        </ul>
+      </section>
+      <section class="air3-card-section">
+        <ul class="segmentations"><li><strong>Project Type:</strong><span>Complex project</span></li></ul>
+      </section>
+      <div class="skills-list"><span class="air3-badge">TypeScript</span><span class="air3-badge">React</span></div>
+      <section class="air3-card-section">
+        <ul class="qualification-items">
+          <li><strong>Job Success Score:</strong><span>At least 90%</span><span class="icons"><div class="air3-icon md text-success" title="You meet this qualification"></div></span></li>
+        </ul>
+      </section>
+      <section class="air3-card-section">
+        <p><strong>You will be asked to answer the following questions when submitting a proposal:</strong></p>
+        <ol class="list-styled">
+          <li>What is your rate?</li>
+        </ol>
+      </section>
+      <div data-test="about-client-container">
+        <strong>Payment method verified</strong>
+        <strong>Phone number verified</strong>
+        <li data-qa="client-location"><strong>United States</strong><span>Austin</span><span>10:15 AM</span></li>
+        <li data-qa="client-job-posting-stats"><strong>24 jobs posted</strong><div>88% hire rate, 2 open jobs</div></li>
+        <li data-qa="client-spend"><strong>$85K</strong> total spent</li>
+        <li data-qa="client-hourly-rate">$52.30 /hr avg hourly rate paid</li>
+        <li data-qa="client-company-profile">Tech &amp; IT • Mid-sized company</li>
+        <li data-qa="client-reviews">4.92 of 18 reviews</li>
+        <li data-qa="client-contract-date"><small>Member since Jan 12, 2021</small></li>
+      </div>
+    </div>
+  </div>
+`;
+const expDoc = buildDom(experiencedDrawerHtml);
+const expDetail = JSON.parse(JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromDrawer(expDoc)));
+assert.equal(expDetail.jobId, '2139999999999999999');
+assert.equal(expDetail.connectsRequired, 16);
+assert.equal(expDetail.availableConnects, 120);
+assert.equal(expDetail.locationScope, 'United States only');
+assert.equal(expDetail.budget, 'Hourly: $60.00 - $90.00');
+assert.equal(expDetail.experienceLevel, 'Expert');
+assert.equal(expDetail.estTime, 'More than 6 months');
+assert.equal(expDetail.hoursPerWeek, '30+ hrs/week');
+assert.equal(expDetail.projectType, 'Complex project');
+assert.equal(expDetail.clientLocation, 'United States');
+assert.equal(expDetail.clientCity, 'Austin');
+assert.equal(expDetail.clientLocalTime, '10:15 AM');
+assert.equal(expDetail.clientJobsPosted, '24 jobs posted');
+assert.equal(expDetail.clientHireRate, '88% hire rate, 2 open jobs');
+assert.equal(expDetail.clientTotalSpent, '$85K total spent');
+assert.equal(expDetail.clientAvgHourlyRate, '$52.30 /hr avg hourly rate paid');
+assert.equal(expDetail.clientCompanyProfile, 'Tech & IT • Mid-sized company');
+assert.equal(expDetail.clientReviewsText, '4.92 of 18 reviews');
+assert.equal(expDetail.clientRating, '4.9');
+assert.equal(expDetail.clientMemberSince, 'Member since Jan 12, 2021');
+assert.deepEqual(expDetail.skills, ['TypeScript', 'React']);
+assert.deepEqual(expDetail.preferredQualifications, [
+  { label: 'Job Success Score', value: 'At least 90%', met: true }
+]);
+assert.deepEqual(expDetail.screeningQuestions, ['What is your rate?']);
+
+// Synthetic fixed-price drawer fixture
+const fixedDrawerHtml = `
+  <div class="ngm-drawer-content">
+    <div data-ev-opening_uid="2138888888888888888">
+      <section class="air3-card-section">
+        <h4><span class="text-base">Landing Page Redesign</span></h4>
+      </section>
+      <section class="air3-card-section">
+        <ul class="features">
+          <li><div data-cy="fixed-price"></div><strong>$500.00</strong></li>
+          <li><div data-cy="duration2"></div><strong><span class="d-none d-lg-inline">Less than 1 month</span><span class="d-lg-none">&lt;1 mo</span></strong></li>
+        </ul>
+      </section>
+    </div>
+  </div>
+`;
+const fixedDetail = JSON.parse(JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromDrawer(buildDom(fixedDrawerHtml))));
+assert.equal(fixedDetail.budget, 'Fixed-price: $500.00');
+assert.equal(fixedDetail.estTime, 'Less than 1 month');
+
+// Synthetic screening questions + unmet qualification + hourly-without-rate drawer fixture
+const screeningDrawerHtml = `
+  <div class="ngm-drawer-content">
+    <div data-ev-opening_uid="2137777777777777777">
+      <section class="air3-card-section">
+        <h4><span class="text-base">Flutter Wellbeing App</span></h4>
+      </section>
+      <section class="air3-card-section">
+        <ul class="features">
+          <li><div data-cy="clock-hourly"></div><strong>More than 30 hrs/week</strong><div class="description">Hourly</div></li>
+          <li><div data-cy="duration2"></div><strong><span class="d-none d-lg-inline">1 to 3 months</span><span class="d-lg-none">1-3 months</span></strong></li>
+        </ul>
+      </section>
+      <section class="air3-card-section">
+        <p class="text-base mb-4x"><strong>You will be asked to answer the following questions when submitting a proposal:</strong></p>
+        <ol class="list-styled mb-0">
+          <li>Share links to two live Flutter apps.</li>
+          <li>How do you keep private health data safe?</li>
+        </ol>
+      </section>
+      <section class="air3-card-section">
+        <ul class="qualification-items">
+          <li><strong>Location:</strong><span>India</span><span class="icons"><div class="air3-icon md text-danger" title="You do not meet this qualification"></div></span></li>
+        </ul>
+      </section>
+    </div>
+  </div>
+`;
+const screeningDetail = JSON.parse(
+  JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromDrawer(buildDom(screeningDrawerHtml)))
+);
+assert.equal(screeningDetail.budget, 'Hourly');
+assert.equal(screeningDetail.hoursPerWeek, 'More than 30 hrs/week');
+assert.equal(screeningDetail.estTime, '1 to 3 months');
+assert.deepEqual(screeningDetail.screeningQuestions, [
+  'Share links to two live Flutter apps.',
+  'How do you keep private health data safe?'
+]);
+assert.deepEqual(screeningDetail.preferredQualifications, [
+  { label: 'Location', value: 'India', met: false }
+]);
+
+console.log(`ALL parser tests passed! (${jobs.length} jobs extracted cleanly + sidebar drawer verified)`);
 for (const [i, j] of jobs.entries()) {
   console.log(
     `[${i}] ${j.id} | ${j.budget} | ${j.experienceLevel} | ${j.postedText} | Proposals: ${j.proposalsTier} (${j.proposalCount}) | ${j.paymentVerified ? 'Verified' : 'Unverified'} | ★${j.clientRating ?? '-'} | ${j.clientLocation} | ${j.title}`

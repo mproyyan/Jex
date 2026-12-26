@@ -197,6 +197,9 @@ function renderJobs(state) {
     // Meta row
     const meta = createEl('div', 'job-meta');
     if (job.budget) meta.appendChild(createEl('span', '', job.budget));
+    if (typeof job.connectsRequired === 'number' && !Number.isNaN(job.connectsRequired)) {
+      meta.appendChild(createEl('span', '', `${job.connectsRequired} Connects`));
+    }
     if (job.experienceLevel) meta.appendChild(createEl('span', '', job.experienceLevel));
     if (job.proposalsTier) {
       meta.appendChild(

@@ -17,6 +17,9 @@ function escapeHtml(value) {
 function summarizeJobMeta(job) {
   const parts = [];
   if (job.budget) parts.push(job.budget);
+  if (typeof job.connectsRequired === 'number' && !Number.isNaN(job.connectsRequired)) {
+    parts.push(`${job.connectsRequired} Connects`);
+  }
   if (job.proposalsTier) parts.push(`Proposals: ${job.proposalsTier}`);
   else if (job.proposalCount != null) parts.push(`Proposals: ${job.proposalCount}`);
   if (job.paymentVerified === true) parts.push('Verified');
@@ -187,12 +190,52 @@ export function formatTelegramJobMessage(job) {
     details.push(`⏱ <b>Durasi:</b> ${durationParts.join(' • ')}`);
   }
 
+  const typeScopeParts = [];
+  if (safeJob.projectType) {
+    typeScopeParts.push(escapeHtml(safeJob.projectType));
+  }
+  if (safeJob.locationScope) {
+    typeScopeParts.push(`🌍 ${escapeHtml(safeJob.locationScope)}`);
+  }
+  if (typeScopeParts.length > 0) {
+    details.push(`📂 <b>Tipe:</b> ${typeScopeParts.join(' • ')}`);
+  }
+
+  if (typeof safeJob.connectsRequired === 'number' && !Number.isNaN(safeJob.connectsRequired)) {
+    const availPart = typeof safeJob.availableConnects === 'number' && !Number.isNaN(safeJob.availableConnects)
+      ? ` (<i>tersedia: ${safeJob.availableConnects}</i>)`
+      : '';
+    details.push(`🪙 <b>Connects:</b> ${safeJob.connectsRequired} Connects${availPart}`);
+  }
+
   const hasCount = typeof safeJob.proposalCount === 'number' && !Number.isNaN(safeJob.proposalCount);
   if (safeJob.proposalsTier || hasCount) {
     const tierPart = safeJob.proposalsTier ? escapeHtml(safeJob.proposalsTier) : '';
     const countPart = hasCount ? `(<i>${safeJob.proposalCount} pelamar</i>)` : '';
     const proposalText = [tierPart, countPart].filter(Boolean).join(' ');
     details.push(`📨 <b>Proposals:</b> ${proposalText}`);
+  }
+
+  const activityParts = [];
+  if (typeof safeJob.interviewsCount === 'number' && !Number.isNaN(safeJob.interviewsCount)) {
+    activityParts.push(`Interview: ${safeJob.interviewsCount}`);
+  }
+  if (typeof safeJob.invitesSent === 'number' && !Number.isNaN(safeJob.invitesSent)) {
+    const pendingPart = typeof safeJob.unansweredInvites === 'number' && !Number.isNaN(safeJob.unansweredInvites)
+      ? ` (Pending: ${safeJob.unansweredInvites})`
+      : '';
+    activityParts.push(`Invites: ${safeJob.invitesSent}${pendingPart}`);
+  } else if (typeof safeJob.unansweredInvites === 'number' && !Number.isNaN(safeJob.unansweredInvites)) {
+    activityParts.push(`Pending invites: ${safeJob.unansweredInvites}`);
+  }
+  if (typeof safeJob.hiresCount === 'number' && !Number.isNaN(safeJob.hiresCount)) {
+    activityParts.push(`Hired: ${safeJob.hiresCount}`);
+  }
+  if (safeJob.lastViewedByClient) {
+    activityParts.push(`Last viewed: ${escapeHtml(safeJob.lastViewedByClient)}`);
+  }
+  if (activityParts.length > 0) {
+    details.push(`📊 <b>Aktivitas:</b> ${activityParts.join(' • ')}`);
   }
 
   const postedClock = formatTimeHMS(safeJob.postedAt);
@@ -221,10 +264,31 @@ export function formatTelegramJobMessage(job) {
   const clientParts = [];
   if (safeJob.paymentVerified === true) clientParts.push('✅ Payment verified');
   else if (safeJob.paymentVerified === false) clientParts.push('⚠️ Payment unverified');
+  if (safeJob.phoneVerified === true) clientParts.push('📱 Phone verified');
   if (safeJob.clientRating) clientParts.push(`⭐ ${escapeHtml(safeJob.clientRating)}`);
-  if (safeJob.clientLocation) clientParts.push(`📍 ${escapeHtml(safeJob.clientLocation)}`);
+  if (safeJob.clientLocation) {
+    const timeSuffix = safeJob.clientLocalTime ? ` (${escapeHtml(safeJob.clientLocalTime)})` : '';
+    clientParts.push(`📍 ${escapeHtml(safeJob.clientLocation)}${timeSuffix}`);
+  }
   if (clientParts.length > 0) {
     clientAndSkills.push(`👤 <b>Client:</b> ${clientParts.join(' • ')}`);
+  }
+
+  const clientInfoParts = [
+    safeJob.clientTotalSpent,
+    safeJob.clientHires,
+    safeJob.clientJobsPosted,
+    safeJob.clientHireRate,
+    safeJob.clientAvgHourlyRate,
+    safeJob.clientReviewsText,
+    safeJob.clientCompanyProfile,
+    safeJob.clientMemberSince
+  ]
+    .map((v) => String(v || '').trim())
+    .filter(Boolean)
+    .map((v) => escapeHtml(v));
+  if (clientInfoParts.length > 0) {
+    clientAndSkills.push(`🏢 <b>Info Client:</b> ${clientInfoParts.join(' • ')}`);
   }
 
   if (Array.isArray(safeJob.skills) && safeJob.skills.length > 0) {
@@ -233,6 +297,20 @@ export function formatTelegramJobMessage(job) {
       ? ` <i>(+${safeJob.skills.length - MAX_TELEGRAM_SKILLS})</i>`
       : '';
     clientAndSkills.push(`🏷 <b>Skills:</b> ${shown.join(' ')}${extra}`);
+  }
+
+  if (Array.isArray(safeJob.preferredQualifications) && safeJob.preferredQualifications.length > 0) {
+    const hasUnmet = safeJob.preferredQualifications.some((q) => q && q.met === false);
+    const qualParts = safeJob.preferredQualifications
+      .filter((q) => q && (q.label || q.value))
+      .map((q) => {
+        const icon = q.met === false ? '❌ ' : q.met === true ? '✅ ' : '';
+        const label = q.label ? `${escapeHtml(q.label)}: ` : '';
+        return `${icon}${label}${escapeHtml(q.value || '')}`;
+      });
+    if (qualParts.length > 0) {
+      clientAndSkills.push(`${hasUnmet ? '⚠️' : '✅'} <b>Kualifikasi:</b> ${qualParts.join(' • ')}`);
+    }
   }
 
   if (clientAndSkills.length > 0) {
@@ -245,6 +323,49 @@ export function formatTelegramJobMessage(job) {
     const snippet = truncateText(desc, MAX_TELEGRAM_DESC_LEN);
     lines.push('');
     lines.push(`📝 <b>Deskripsi:</b>\n<blockquote expandable>${escapeHtml(snippet)}</blockquote>`);
+  }
+
+  if (Array.isArray(safeJob.screeningQuestions) && safeJob.screeningQuestions.length > 0) {
+    const maxQuestions = 8;
+    const shownQs = safeJob.screeningQuestions
+      .slice(0, maxQuestions)
+      .map((q, idx) => `${idx + 1}. ${String(q || '').trim()}`);
+    if (safeJob.screeningQuestions.length > maxQuestions) {
+      shownQs.push(`...(+${safeJob.screeningQuestions.length - maxQuestions} pertanyaan lainnya)`);
+    }
+    const questionsText = truncateText(shownQs.join('\n'), 900);
+    lines.push('');
+    lines.push(`❓ <b>Pertanyaan (${safeJob.screeningQuestions.length}):</b>\n<blockquote expandable>${escapeHtml(questionsText)}</blockquote>`);
+  }
+
+  if (Array.isArray(safeJob.clientHistory) && safeJob.clientHistory.length > 0) {
+    const totalCount =
+      typeof safeJob.clientHistoryCount === 'number' && !Number.isNaN(safeJob.clientHistoryCount)
+        ? safeJob.clientHistoryCount
+        : safeJob.clientHistory.length;
+    const histBlocks = safeJob.clientHistory
+      .filter((h) => h && h.title)
+      .slice(0, 4)
+      .map((h) => {
+        const entryLines = [`• ${h.title}`];
+        const metaLine = [
+          h.rating ? `★ ${h.rating}` : '',
+          h.stats || '',
+          h.dateRange || ''
+        ].filter(Boolean).join(' • ');
+        if (metaLine) entryLines.push(`  ${metaLine}`);
+        if (h.feedback) {
+          entryLines.push(`  "${truncateText(h.feedback, 160)}"`);
+        } else if (h.feedbackToFreelancer) {
+          entryLines.push(`  To ${h.freelancerName || 'freelancer'}: "${truncateText(h.feedbackToFreelancer, 140)}"`);
+        }
+        return entryLines.join('\n');
+      });
+    if (histBlocks.length > 0) {
+      const historyText = truncateText(histBlocks.join('\n'), 900);
+      lines.push('');
+      lines.push(`📜 <b>Riwayat Client (${totalCount}):</b>\n<blockquote expandable>${escapeHtml(historyText)}</blockquote>`);
+    }
   }
 
   const url = String(safeJob.url || '').trim();
@@ -346,14 +467,72 @@ export async function sendWebhookAlert(jobs, webhookUrl) {
       const fields = [];
       if (job.budget) fields.push({ name: 'Budget', value: job.budget, inline: true });
       if (job.experienceLevel) fields.push({ name: 'Level', value: job.experienceLevel, inline: true });
+      if (typeof job.connectsRequired === 'number' && !Number.isNaN(job.connectsRequired)) {
+        fields.push({ name: 'Connects', value: `${job.connectsRequired} Connects`, inline: true });
+      }
+      if (job.projectType || job.locationScope) {
+        const projVal = [job.projectType, job.locationScope].filter(Boolean).join(' • ');
+        fields.push({ name: 'Project', value: projVal, inline: true });
+      }
       if (job.proposalsTier) fields.push({ name: 'Proposals', value: job.proposalsTier, inline: true });
-      if (job.clientLocation || job.paymentVerified != null) {
+      const actParts = [];
+      if (typeof job.interviewsCount === 'number' && !Number.isNaN(job.interviewsCount)) actParts.push(`Interview: ${job.interviewsCount}`);
+      if (typeof job.invitesSent === 'number' && !Number.isNaN(job.invitesSent)) actParts.push(`Invites: ${job.invitesSent}`);
+      if (typeof job.hiresCount === 'number' && !Number.isNaN(job.hiresCount)) actParts.push(`Hired: ${job.hiresCount}`);
+      if (job.lastViewedByClient) actParts.push(`Viewed: ${job.lastViewedByClient}`);
+      if (actParts.length > 0) {
+        fields.push({ name: 'Activity', value: actParts.join(' • '), inline: false });
+      }
+      const hasClientInfo =
+        job.clientLocation ||
+        job.paymentVerified != null ||
+        job.phoneVerified === true ||
+        job.clientTotalSpent ||
+        job.clientHireRate ||
+        job.clientMemberSince;
+      if (hasClientInfo) {
         const pay = job.paymentVerified === true ? 'Verified' : job.paymentVerified === false ? 'Unverified' : 'Unknown';
+        const phone = job.phoneVerified === true ? ' • Phone verified' : '';
         const rating = job.clientRating ? ` • ★ ${job.clientRating}` : '';
-        fields.push({ name: 'Client', value: `${pay}${rating}${job.clientLocation ? ` • ${job.clientLocation}` : ''}`, inline: true });
+        const loc = job.clientLocation
+          ? ` • ${job.clientLocation}${job.clientLocalTime ? ` (${job.clientLocalTime})` : ''}`
+          : '';
+        const extra = [job.clientTotalSpent, job.clientHires, job.clientHireRate, job.clientMemberSince].filter(Boolean).join(' • ');
+        const clientValue = `${pay}${phone}${rating}${loc}${extra ? `\n${extra}` : ''}`;
+        fields.push({ name: 'Client', value: clientValue.slice(0, 1020), inline: false });
+      }
+      if (Array.isArray(job.clientHistory) && job.clientHistory.length > 0) {
+        const count =
+          typeof job.clientHistoryCount === 'number' && !Number.isNaN(job.clientHistoryCount)
+            ? job.clientHistoryCount
+            : job.clientHistory.length;
+        const hLines = job.clientHistory
+          .filter((h) => h && h.title)
+          .slice(0, 3)
+          .map((h) => {
+            const meta = [h.rating ? `★ ${h.rating}` : '', h.stats || '', h.dateRange || ''].filter(Boolean).join(' • ');
+            return `• ${h.title}${meta ? ` (${meta})` : ''}`;
+          });
+        if (hLines.length > 0) {
+          fields.push({ name: `Client History (${count})`, value: hLines.join('\n').slice(0, 950), inline: false });
+        }
       }
       if (Array.isArray(job.skills) && job.skills.length) {
         fields.push({ name: 'Skills', value: job.skills.slice(0, 6).join(', '), inline: false });
+      }
+      if (Array.isArray(job.preferredQualifications) && job.preferredQualifications.length > 0) {
+        const qualLines = job.preferredQualifications
+          .filter((q) => q && (q.label || q.value))
+          .map((q) => `${q.met === false ? '❌ ' : q.met === true ? '✅ ' : ''}${q.label ? `${q.label}: ` : ''}${q.value || ''}`);
+        if (qualLines.length > 0) {
+          fields.push({ name: 'Qualifications', value: qualLines.join(' • ').slice(0, 950), inline: false });
+        }
+      }
+      if (Array.isArray(job.screeningQuestions) && job.screeningQuestions.length > 0) {
+        const qLines = job.screeningQuestions
+          .slice(0, 8)
+          .map((q, idx) => `${idx + 1}. ${String(q || '').trim()}`);
+        fields.push({ name: `Screening Questions (${job.screeningQuestions.length})`, value: qLines.join('\n').slice(0, 950), inline: false });
       }
       return {
         title: `${job.isHiringNow ? '🔥 ' : ''}${job.title}`.slice(0, 250),

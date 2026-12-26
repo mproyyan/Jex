@@ -4,6 +4,139 @@ export const UPWORK_SNOWFLAKE_EPOCH_MS = 1288834974657n;
 export const MAX_REDIRECT_RETRIES = 10;
 export const MAX_RETRY_FAILURES = MAX_REDIRECT_RETRIES;
 export const REDIRECT_RETRY_DELAYS_SECONDS = [20, 30, 50, 80, 120, 170, 230, 300, 380];
+export const DETAIL_FETCH_MAX_ATTEMPTS = 4;
+export const DETAIL_FETCH_RETRY_DELAY_MS = 3_000;
+
+export async function fetchWithStaticRetry(
+  attemptFn,
+  {
+    maxAttempts = DETAIL_FETCH_MAX_ATTEMPTS,
+    retryDelayMs = DETAIL_FETCH_RETRY_DELAY_MS,
+    waitFn = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+  } = {}
+) {
+  const totalAttempts = Math.max(1, Math.round(Number(maxAttempts) || 1));
+  const delayMs = Math.max(0, Number(retryDelayMs) || 0);
+  let lastError = '';
+
+  for (let attempt = 1; attempt <= totalAttempts; attempt += 1) {
+    let shouldAbort = false;
+    try {
+      const res = await attemptFn(attempt);
+      if (res && res.ok === true) {
+        return { ...res, ok: true, attempts: attempt };
+      }
+      lastError = String(res?.error || res?.reason || 'Gagal mengambil detail job.');
+      shouldAbort = Boolean(res?.abortBatch);
+    } catch (err) {
+      lastError = String(err?.message || err || 'Terjadi kesalahan saat mengambil detail job.');
+    }
+
+    if (shouldAbort) {
+      return { ok: false, attempts: attempt, abortBatch: true, error: lastError };
+    }
+
+    if (attempt < totalAttempts && delayMs > 0) {
+      await waitFn(delayMs);
+    }
+  }
+
+  return { ok: false, attempts: totalAttempts, error: lastError };
+}
+
+export function mergeJobWithDetail(feedJob, detail) {
+  const base = { ...(feedJob && typeof feedJob === 'object' ? feedJob : {}) };
+  if (!detail || typeof detail !== 'object') {
+    return { ...base, detailFetched: false };
+  }
+
+  const pickNonEmpty = (preferred, fallback) => {
+    const p = preferred != null ? String(preferred).trim() : '';
+    return p ? p : (fallback ?? '');
+  };
+
+  const mergedSkills = Array.isArray(base.skills) ? [...base.skills] : [];
+  if (Array.isArray(detail.skills) && detail.skills.length > 0) {
+    const seen = new Set(mergedSkills.map((s) => String(s).toLowerCase()));
+    for (const skill of detail.skills) {
+      const clean = String(skill || '').trim();
+      if (!clean) continue;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        mergedSkills.push(clean);
+      }
+    }
+  }
+
+  const feedDesc = String(base.description || '').trim();
+  const detailDesc = String(detail.description || '').trim();
+  const description =
+    detailDesc && detailDesc.length >= feedDesc.length * 0.8
+      ? detailDesc
+      : feedDesc;
+
+  return {
+    ...base,
+    url: pickNonEmpty(base.url, detail.url),
+    postedText: pickNonEmpty(base.postedText, detail.postedText),
+    budget: pickNonEmpty(base.budget, detail.budget),
+    experienceLevel: pickNonEmpty(base.experienceLevel, detail.experienceLevel),
+    estTime: pickNonEmpty(base.estTime, detail.estTime),
+    hoursPerWeek: pickNonEmpty(base.hoursPerWeek, detail.hoursPerWeek),
+    proposalsTier: pickNonEmpty(detail.proposalsTier, base.proposalsTier),
+    description,
+    skills: mergedSkills,
+    paymentVerified: base.paymentVerified != null ? base.paymentVerified : (detail.paymentVerified ?? null),
+    clientRating: pickNonEmpty(base.clientRating, detail.clientRating) || null,
+    clientLocation: pickNonEmpty(base.clientLocation, detail.clientLocation),
+    connectsRequired: typeof detail.connectsRequired === 'number' && !Number.isNaN(detail.connectsRequired)
+      ? detail.connectsRequired
+      : (base.connectsRequired ?? null),
+    availableConnects: typeof detail.availableConnects === 'number' && !Number.isNaN(detail.availableConnects)
+      ? detail.availableConnects
+      : (base.availableConnects ?? null),
+    locationScope: pickNonEmpty(detail.locationScope, base.locationScope),
+    projectType: pickNonEmpty(detail.projectType, base.projectType),
+    interviewsCount: typeof detail.interviewsCount === 'number' && !Number.isNaN(detail.interviewsCount)
+      ? detail.interviewsCount
+      : (base.interviewsCount ?? null),
+    invitesSent: typeof detail.invitesSent === 'number' && !Number.isNaN(detail.invitesSent)
+      ? detail.invitesSent
+      : (base.invitesSent ?? null),
+    unansweredInvites: typeof detail.unansweredInvites === 'number' && !Number.isNaN(detail.unansweredInvites)
+      ? detail.unansweredInvites
+      : (base.unansweredInvites ?? null),
+    hiresCount: typeof detail.hiresCount === 'number' && !Number.isNaN(detail.hiresCount)
+      ? detail.hiresCount
+      : (base.hiresCount ?? null),
+    lastViewedByClient: pickNonEmpty(detail.lastViewedByClient, base.lastViewedByClient),
+    phoneVerified: detail.phoneVerified === true ? true : (base.phoneVerified ?? null),
+    clientCity: pickNonEmpty(detail.clientCity, base.clientCity),
+    clientLocalTime: pickNonEmpty(detail.clientLocalTime, base.clientLocalTime),
+    clientJobsPosted: pickNonEmpty(detail.clientJobsPosted, base.clientJobsPosted),
+    clientHireRate: pickNonEmpty(detail.clientHireRate, base.clientHireRate),
+    clientTotalSpent: pickNonEmpty(detail.clientTotalSpent, base.clientTotalSpent),
+    clientHires: pickNonEmpty(detail.clientHires, base.clientHires),
+    clientAvgHourlyRate: pickNonEmpty(detail.clientAvgHourlyRate, base.clientAvgHourlyRate),
+    clientCompanyProfile: pickNonEmpty(detail.clientCompanyProfile, base.clientCompanyProfile),
+    clientMemberSince: pickNonEmpty(detail.clientMemberSince, base.clientMemberSince),
+    clientReviewsText: pickNonEmpty(detail.clientReviewsText, base.clientReviewsText),
+    screeningQuestions: Array.isArray(detail.screeningQuestions) && detail.screeningQuestions.length > 0
+      ? detail.screeningQuestions
+      : (Array.isArray(base.screeningQuestions) ? base.screeningQuestions : []),
+    preferredQualifications: Array.isArray(detail.preferredQualifications) && detail.preferredQualifications.length > 0
+      ? detail.preferredQualifications
+      : (Array.isArray(base.preferredQualifications) ? base.preferredQualifications : []),
+    clientHistoryCount: typeof detail.clientHistoryCount === 'number' && !Number.isNaN(detail.clientHistoryCount)
+      ? detail.clientHistoryCount
+      : (base.clientHistoryCount ?? null),
+    clientHistory: Array.isArray(detail.clientHistory) && detail.clientHistory.length > 0
+      ? detail.clientHistory
+      : (Array.isArray(base.clientHistory) ? base.clientHistory : []),
+    detailFetched: true
+  };
+}
 
 export function getRedirectRetryDelaySeconds(attemptNumber) {
   const n = Math.max(1, Math.round(Number(attemptNumber) || 1));

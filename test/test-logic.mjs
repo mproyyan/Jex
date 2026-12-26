@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
+  DETAIL_FETCH_MAX_ATTEMPTS,
+  DETAIL_FETCH_RETRY_DELAY_MS,
   MAX_REDIRECT_RETRIES,
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
@@ -8,6 +10,7 @@ import {
   computeNextDelayMinutes,
   decodeUpworkSnowflakeMs,
   diffJobs,
+  fetchWithStaticRetry,
   formatDurationShort,
   formatTimeHMS,
   getCandidateRecoveryTabIds,
@@ -18,6 +21,7 @@ import {
   isUpworkOrChallengeUrl,
   isWithinPrimeTime,
   matchesFilters,
+  mergeJobWithDetail,
   mergeSettings,
   parsePostedRelativeMs,
   pruneSeenMap,
@@ -292,5 +296,157 @@ assert.deepEqual(removeTrackedTabId([10, 20, 30], 20), [10, 30]);
 assert.deepEqual(removeTrackedTabId([10, 20], 99), [10, 20]);
 assert.deepEqual(removeTrackedTabId([], 10), []);
 assert.deepEqual(removeTrackedTabId(null, 10), []);
+
+// 12. Static retry helper (4 attempts, 3s fixed delay)
+assert.equal(DETAIL_FETCH_MAX_ATTEMPTS, 4);
+assert.equal(DETAIL_FETCH_RETRY_DELAY_MS, 3_000);
+
+{
+  const waits = [];
+  let calls = 0;
+  const r = await fetchWithStaticRetry(
+    async () => {
+      calls += 1;
+      return { ok: true, detail: { connectsRequired: 9 } };
+    },
+    { waitFn: async (ms) => waits.push(ms) }
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.attempts, 1);
+  assert.equal(calls, 1);
+  assert.deepEqual(waits, []);
+}
+
+{
+  const waits = [];
+  let calls = 0;
+  const r = await fetchWithStaticRetry(
+    async () => {
+      calls += 1;
+      if (calls < 3) return { ok: false, reason: `fail-${calls}` };
+      return { ok: true, detail: { connectsRequired: 12 } };
+    },
+    { waitFn: async (ms) => waits.push(ms) }
+  );
+  assert.equal(r.ok, true);
+  assert.equal(r.attempts, 3);
+  assert.equal(calls, 3);
+  assert.deepEqual(waits, [3_000, 3_000]);
+}
+
+{
+  const waits = [];
+  let calls = 0;
+  const r = await fetchWithStaticRetry(
+    async () => {
+      calls += 1;
+      if (calls === 2) throw new Error('boom');
+      return { ok: false, reason: 'timeout' };
+    },
+    { waitFn: async (ms) => waits.push(ms) }
+  );
+  assert.equal(r.ok, false);
+  assert.equal(r.attempts, 4);
+  assert.equal(calls, 4);
+  assert.equal(r.error, 'timeout');
+  assert.deepEqual(waits, [3_000, 3_000, 3_000]);
+}
+
+{
+  const waits = [];
+  let calls = 0;
+  const r = await fetchWithStaticRetry(
+    async () => {
+      calls += 1;
+      return { ok: false, abortBatch: true, reason: 'navigated away' };
+    },
+    { waitFn: async (ms) => waits.push(ms) }
+  );
+  assert.equal(r.ok, false);
+  assert.equal(r.abortBatch, true);
+  assert.equal(r.attempts, 1);
+  assert.equal(calls, 1);
+  assert.deepEqual(waits, []);
+}
+
+// 13. mergeJobWithDetail preserves My Feed fields and enriches new ones
+const baseFeedJob = {
+  id: '2136770371155617955',
+  title: 'Next.js Music App',
+  url: 'https://www.upwork.com/jobs/~022136770371155617955?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed',
+  proposalCount: 11,
+  proposalsTier: '10 to 15',
+  description: 'Short feed desc',
+  skills: ['Next.js', 'Supabase'],
+  paymentVerified: true,
+  clientLocation: 'Vietnam'
+};
+
+const fallbackMerged = mergeJobWithDetail(baseFeedJob, null);
+assert.equal(fallbackMerged.detailFetched, false);
+assert.deepEqual(fallbackMerged.skills, ['Next.js', 'Supabase']);
+assert.equal(fallbackMerged.proposalCount, 11);
+
+const enriched = mergeJobWithDetail(baseFeedJob, {
+  proposalsTier: '15 to 20',
+  description: 'Full multiline description from drawer\nSecond line',
+  skills: [],
+  connectsRequired: 9,
+  availableConnects: 86,
+  locationScope: 'Worldwide',
+  projectType: 'Ongoing project',
+  interviewsCount: 0,
+  invitesSent: 0,
+  unansweredInvites: 0,
+  hiresCount: 0,
+  lastViewedByClient: '21 min ago',
+  phoneVerified: true,
+  clientLocalTime: '5:46 PM',
+  clientHireRate: '0% hire rate, 1 open job',
+  clientMemberSince: 'Member since Dec 22, 2026',
+  clientHires: '5 hires, 1 active',
+  clientHistoryCount: 3,
+  clientHistory: [
+    {
+      title: 'Portfolio Site',
+      rating: '5.0',
+      feedback: 'Great client!',
+      dateRange: 'May 2026 - Jul 2026',
+      stats: 'Fixed-price $200'
+    }
+  ],
+  screeningQuestions: ['Share 2 links.', 'When can you start?'],
+  preferredQualifications: [{ label: 'Location', value: 'India', met: false }]
+});
+assert.equal(enriched.detailFetched, true);
+assert.equal(enriched.proposalCount, 11);
+assert.equal(enriched.proposalsTier, '15 to 20');
+assert.deepEqual(enriched.skills, ['Next.js', 'Supabase']);
+assert.equal(enriched.connectsRequired, 9);
+assert.equal(enriched.availableConnects, 86);
+assert.equal(enriched.locationScope, 'Worldwide');
+assert.equal(enriched.projectType, 'Ongoing project');
+assert.equal(enriched.interviewsCount, 0);
+assert.equal(enriched.invitesSent, 0);
+assert.equal(enriched.unansweredInvites, 0);
+assert.equal(enriched.hiresCount, 0);
+assert.equal(enriched.lastViewedByClient, '21 min ago');
+assert.equal(enriched.phoneVerified, true);
+assert.equal(enriched.clientLocalTime, '5:46 PM');
+assert.equal(enriched.clientHireRate, '0% hire rate, 1 open job');
+assert.equal(enriched.clientHires, '5 hires, 1 active');
+assert.equal(enriched.clientHistoryCount, 3);
+assert.equal(enriched.clientHistory.length, 1);
+assert.equal(enriched.clientMemberSince, 'Member since Dec 22, 2026');
+assert.deepEqual(enriched.screeningQuestions, ['Share 2 links.', 'When can you start?']);
+assert.deepEqual(enriched.preferredQualifications, [{ label: 'Location', value: 'India', met: false }]);
+assert.ok(enriched.description.includes('\nSecond line'));
+
+// Existing arrays preserved if detail has empty arrays
+const kept = mergeJobWithDetail(enriched, { screeningQuestions: [], preferredQualifications: [], clientHistory: [] });
+assert.deepEqual(kept.screeningQuestions, ['Share 2 links.', 'When can you start?']);
+assert.deepEqual(kept.preferredQualifications, [{ label: 'Location', value: 'India', met: false }]);
+assert.equal(kept.clientHistory.length, 1);
+assert.equal(kept.clientHistoryCount, 3);
 
 console.log('ALL logic tests passed!');

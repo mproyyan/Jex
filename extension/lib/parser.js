@@ -41,6 +41,60 @@
     return String(value || '').replace(/\s+/g, ' ').trim();
   }
 
+  function cleanMultilineText(value) {
+    return String(value || '')
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  }
+
+  function isPopperOrIgnoredNode(node) {
+    if (!node) return false;
+    const tag = String(node.tagName || '').toLowerCase();
+    if (tag === 'svg' || tag === 'script' || tag === 'style' || tag === 'noscript') return true;
+    const dataTest = String(node.getAttribute?.('data-test') || '');
+    if (dataTest === 'popper') return true;
+    if (hasClass(node, 'air3-popper')) return true;
+    return false;
+  }
+
+  function getTextWithoutPoppers(node) {
+    if (!node) return '';
+    if (node.type === 'text' || node.nodeType === 3) {
+      return String(node.text ?? node.nodeValue ?? node.textContent ?? '');
+    }
+    if (isPopperOrIgnoredNode(node)) return '';
+    const children = node.childNodes;
+    if (!children || typeof children.length !== 'number') {
+      return String(node.textContent || '');
+    }
+    let out = '';
+    for (let i = 0; i < children.length; i += 1) {
+      out += getTextWithoutPoppers(children[i]);
+    }
+    return out;
+  }
+
+  function isInsideNode(node, ancestor) {
+    if (!node || !ancestor) return false;
+    let cur = node.parentElement;
+    while (cur) {
+      if (cur === ancestor) return true;
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function parseOptionalInt(value) {
+    if (value == null || value === '') return null;
+    const cleaned = String(value).replace(/,/g, '').trim();
+    const n = Number.parseInt(cleaned, 10);
+    return Number.isNaN(n) ? null : n;
+  }
+
   function normalizeJobUrl(href, openingUid = '') {
     const raw = String(href || '').trim();
     const uid = String(openingUid || '').trim();
@@ -322,8 +376,519 @@
     return jobs;
   }
 
+  function extractJobDetailFromDrawer(docOrDrawer) {
+    if (!docOrDrawer || typeof docOrDrawer.querySelector !== 'function') return null;
+    const isDrawerSelf =
+      hasClass(docOrDrawer, 'ngm-drawer-content') ||
+      docOrDrawer.getAttribute?.('data-test') === 'job-details-slider';
+    const drawer = isDrawerSelf
+      ? docOrDrawer
+      : docOrDrawer.querySelector('.ngm-drawer-content, [data-test="job-details-slider"]');
+    if (!drawer) return null;
+
+    const newWindowLink = drawer.querySelector('a[data-test="job-details-slider-new-window"]');
+    const newWindowHref = String(newWindowLink?.getAttribute?.('href') || '');
+    const uidEl = drawer.querySelector('[data-ev-opening_uid]');
+    const jobUidEl = drawer.querySelector('[job-uid]');
+
+    let jobId =
+      cleanText(uidEl?.getAttribute?.('data-ev-opening_uid') || '') ||
+      cleanText(jobUidEl?.getAttribute?.('job-uid') || '');
+    if (!jobId && newWindowHref) {
+      const m = newWindowHref.match(/(?:_|\/)~(?:02)?([0-9a-zA-Z]+)/);
+      if (m && m[1]) jobId = m[1];
+    }
+
+    const url = newWindowHref ? normalizeJobUrl(newWindowHref, jobId) : (jobId ? normalizeJobUrl('', jobId) : '');
+
+    const firstSection = drawer.querySelector('.air3-card-section');
+    const titleEl =
+      firstSection?.querySelector('h4 span.text-base, h4') ||
+      drawer.querySelector('h4 span.text-base, h4');
+    const title = cleanText(getTextWithoutPoppers(titleEl));
+
+    const postedEl = drawer.querySelector('.posted-on-line');
+    const postedText = cleanText(getTextWithoutPoppers(postedEl));
+
+    let locationScope = '';
+    if (firstSection) {
+      const pCandidates = Array.from(firstSection.querySelectorAll('p.text-light-on-muted, p'));
+      for (const p of pCandidates) {
+        const txt = cleanText(getTextWithoutPoppers(p));
+        if (!txt) continue;
+        if (/Connects/i.test(txt) || /^Posted\b/i.test(txt)) continue;
+        locationScope = txt;
+        break;
+      }
+    }
+
+    const drawerTextClean = cleanText(getTextWithoutPoppers(drawer));
+    const connectsReqMatch = drawerTextClean.match(/Send a proposal for:\s*(\d+)\s*Connects?/i);
+    const connectsRequired = connectsReqMatch ? parseOptionalInt(connectsReqMatch[1]) : null;
+    const connectsAvailMatch = drawerTextClean.match(/Available Connects:\s*(\d+)/i);
+    const availableConnects = connectsAvailMatch ? parseOptionalInt(connectsAvailMatch[1]) : null;
+
+    const descEl = drawer.querySelector('[data-test="Description"] p.multiline-text, [data-test="Description"] p');
+    const description = descEl ? cleanMultilineText(getTextWithoutPoppers(descEl)) : '';
+
+    let projectType = '';
+    const segItems = Array.from(drawer.querySelectorAll('ul.segmentations li'));
+    for (const li of segItems) {
+      const txt = cleanText(getTextWithoutPoppers(li));
+      const m = txt.match(/^Project Type:\s*(.+)$/i);
+      if (m && m[1]) {
+        projectType = cleanText(m[1]);
+        break;
+      }
+    }
+
+    const aboutClient = drawer.querySelector('[data-test="about-client-container"]');
+
+    let budget = '';
+    let experienceLevel = '';
+    let estTime = '';
+    let hoursPerWeek = '';
+    const featureLists = Array.from(drawer.querySelectorAll('ul.features'));
+    for (const ul of featureLists) {
+      if (aboutClient && (ul === aboutClient || isInsideNode(ul, aboutClient))) continue;
+      const items = Array.from(ul.querySelectorAll('li'));
+      for (const li of items) {
+        const strongText = cleanText(getTextWithoutPoppers(li.querySelector('strong')));
+        const liText = cleanText(getTextWithoutPoppers(li));
+        if (!budget && li.querySelector('[data-cy="fixed-price"]')) {
+          budget = strongText ? `Fixed-price: ${strongText}` : 'Fixed-price';
+        } else if (li.querySelector('[data-cy="clock-hourly"], [data-cy="hourly"]')) {
+          if (/hrs\/week/i.test(strongText)) {
+            if (!hoursPerWeek) hoursPerWeek = strongText;
+            if (!budget) budget = 'Hourly';
+          } else if (!budget) {
+            budget = strongText ? `Hourly: ${strongText}` : 'Hourly';
+          }
+        } else if (!experienceLevel && li.querySelector('[data-cy="expertise"]')) {
+          experienceLevel = strongText;
+        } else if (!estTime && li.querySelector('[data-cy="duration2"], [data-cy="duration"]')) {
+          const durationDesktop = li.querySelector('strong span.d-lg-inline');
+          const durationMobile = li.querySelector('strong span.d-lg-none');
+          estTime = cleanText(getTextWithoutPoppers(durationDesktop || durationMobile || li.querySelector('strong')));
+        } else if (!hoursPerWeek && (li.querySelector('[data-cy="clock-timelog"]') || /hrs\/week/i.test(liText))) {
+          hoursPerWeek = strongText || liText;
+        }
+      }
+    }
+
+    let proposalsTier = '';
+    let interviewsCount = null;
+    let invitesSent = null;
+    let unansweredInvites = null;
+    let hiresCount = null;
+    let lastViewedByClient = '';
+
+    const activityRoot = drawer.querySelector('[data-test="proposals-insights-v2-job-activity-upsell"]');
+    const activitySections = Array.from(
+      (activityRoot || drawer).querySelectorAll('[data-test="proposals-insights-v2-job-activity-section"]')
+    );
+
+    if (activitySections.length > 0) {
+      for (const sec of activitySections) {
+        const secText = cleanText(getTextWithoutPoppers(sec));
+        if (/^Proposals\b/i.test(secText)) {
+          const m = secText.match(/^Proposals\s*\(([^)]+)\)/i);
+          if (m && m[1]) proposalsTier = cleanText(m[1]);
+        } else if (/^Interviews\b/i.test(secText)) {
+          const m = secText.match(/^Interviews\s*\((\d+)\)/i);
+          if (m && m[1]) interviewsCount = parseOptionalInt(m[1]);
+        } else if (/^Hires\b/i.test(secText)) {
+          const m = secText.match(/^Hires\s*\((\d+)\)/i);
+          if (m && m[1]) hiresCount = parseOptionalInt(m[1]);
+        } else if (/^Invites\b/i.test(secText)) {
+          const sentMatch = secText.match(/Sent:\s*(\d+)/i);
+          const pendingMatch = secText.match(/Pending:\s*(\d+)/i);
+          const headerMatch = secText.match(/^Invites\s*\((\d+)\)/i);
+          if (sentMatch) invitesSent = parseOptionalInt(sentMatch[1]);
+          else if (headerMatch) invitesSent = parseOptionalInt(headerMatch[1]);
+          if (pendingMatch) unansweredInvites = parseOptionalInt(pendingMatch[1]);
+        }
+      }
+    }
+
+    const searchScopeForLastViewed = activityRoot || drawer;
+    const lastViewedCandidates = Array.from(searchScopeForLastViewed.querySelectorAll('div, li'));
+    for (const el of lastViewedCandidates) {
+      const txt = cleanText(getTextWithoutPoppers(el));
+      if (!/^Last viewed by client:/i.test(txt)) continue;
+      if (txt.length > 80) continue;
+      const m = txt.match(/^Last viewed by client:\s*(.+)$/i);
+      if (m && m[1]) {
+        lastViewedByClient = cleanText(m[1]);
+        break;
+      }
+    }
+
+    // Classic activity fallback
+    if (activitySections.length === 0) {
+      const pMatch = drawerTextClean.match(/Proposals:\s*(Less than 5|Fewer than 5|\d+\s+to\s+\d+|\d+\+)/i);
+      if (pMatch && !proposalsTier) proposalsTier = cleanText(pMatch[1]);
+      const intMatch = drawerTextClean.match(/Interviewing:\s*(\d+)/i);
+      if (intMatch && interviewsCount === null) interviewsCount = parseOptionalInt(intMatch[1]);
+      const invMatch = drawerTextClean.match(/Invites sent:\s*(\d+)/i);
+      if (invMatch && invitesSent === null) invitesSent = parseOptionalInt(invMatch[1]);
+      const unMatch = drawerTextClean.match(/Unanswered invites:\s*(\d+)/i);
+      if (unMatch && unansweredInvites === null) unansweredInvites = parseOptionalInt(unMatch[1]);
+      const hMatch = drawerTextClean.match(/Hired:\s*(\d+)/i);
+      if (hMatch && hiresCount === null) hiresCount = parseOptionalInt(hMatch[1]);
+    }
+
+    let paymentVerified = null;
+    let phoneVerified = null;
+    let clientLocation = '';
+    let clientCity = '';
+    let clientLocalTime = '';
+    let clientJobsPosted = '';
+    let clientHireRate = '';
+    let clientTotalSpent = '';
+    let clientHires = '';
+    let clientAvgHourlyRate = '';
+    let clientCompanyProfile = '';
+    let clientMemberSince = '';
+    let clientReviewsText = '';
+    let clientRating = null;
+
+    if (aboutClient) {
+      const clientText = cleanText(getTextWithoutPoppers(aboutClient));
+      if (/Payment method verified/i.test(clientText)) {
+        paymentVerified = true;
+      } else if (/Payment method not verified|Payment unverified/i.test(clientText)) {
+        paymentVerified = false;
+      }
+      if (/Phone number verified/i.test(clientText)) {
+        phoneVerified = true;
+      }
+
+      const locEl = aboutClient.querySelector('[data-qa="client-location"]');
+      if (locEl) {
+        clientLocation = cleanText(getTextWithoutPoppers(locEl.querySelector('strong')));
+        const locSpans = Array.from(locEl.querySelectorAll('span'));
+        for (const span of locSpans) {
+          const stxt = cleanText(getTextWithoutPoppers(span));
+          if (!stxt) continue;
+          if (!clientLocalTime && /\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i.test(stxt)) {
+            const tm = stxt.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
+            clientLocalTime = tm ? tm[1].toUpperCase() : stxt;
+          } else if (!clientCity && stxt !== clientLocation) {
+            clientCity = stxt;
+          }
+        }
+      }
+
+      const statsEl = aboutClient.querySelector('[data-qa="client-job-posting-stats"]');
+      if (statsEl) {
+        clientJobsPosted = cleanText(getTextWithoutPoppers(statsEl.querySelector('strong')));
+        clientHireRate = cleanText(getTextWithoutPoppers(statsEl.querySelector('div')));
+      }
+
+      const spendEl = aboutClient.querySelector('[data-qa="client-spend"]');
+      if (spendEl) clientTotalSpent = cleanText(getTextWithoutPoppers(spendEl));
+
+      const hiresEl = aboutClient.querySelector('[data-qa="client-hires"]');
+      if (hiresEl) clientHires = cleanText(getTextWithoutPoppers(hiresEl));
+
+      const rateEl = aboutClient.querySelector('[data-qa="client-hourly-rate"]');
+      if (rateEl) clientAvgHourlyRate = cleanText(getTextWithoutPoppers(rateEl));
+
+      const industryEl = aboutClient.querySelector('[data-qa="client-company-profile-industry"]');
+      const sizeEl = aboutClient.querySelector('[data-qa="client-company-profile-size"]');
+      if (industryEl || sizeEl) {
+        clientCompanyProfile = [
+          cleanText(getTextWithoutPoppers(industryEl)),
+          cleanText(getTextWithoutPoppers(sizeEl))
+        ].filter(Boolean).join(' • ');
+      } else {
+        const companyEl = aboutClient.querySelector('[data-qa="client-company-profile"]');
+        if (companyEl) clientCompanyProfile = cleanText(getTextWithoutPoppers(companyEl));
+      }
+
+      const dateEl = aboutClient.querySelector('[data-qa="client-contract-date"]');
+      if (dateEl) clientMemberSince = cleanText(getTextWithoutPoppers(dateEl));
+
+      const reviewsEl = aboutClient.querySelector('[data-qa="client-reviews"], [data-testid="buyer-rating"], [data-test="buyer-rating"]');
+      if (reviewsEl) {
+        const nowrapEl = reviewsEl.querySelector('span.nowrap');
+        clientReviewsText = cleanText(getTextWithoutPoppers(nowrapEl || reviewsEl));
+        const rMatch = clientReviewsText.match(/\b([0-5]\.\d)\d?\b/);
+        if (rMatch) clientRating = rMatch[1];
+      }
+    }
+
+    const skills = [];
+    const seenSkills = new Set();
+    const skillEls = Array.from(
+      drawer.querySelectorAll('.skills-list .air3-badge, [data-test="token"], [data-test="ontology-skill"]')
+    );
+    for (const el of skillEls) {
+      if (aboutClient && isInsideNode(el, aboutClient)) continue;
+      const txt = cleanText(getTextWithoutPoppers(el));
+      if (!txt) continue;
+      const key = txt.toLowerCase();
+      if (!seenSkills.has(key)) {
+        seenSkills.add(key);
+        skills.push(txt);
+      }
+    }
+
+    const screeningQuestions = [];
+    const sections = Array.from(drawer.querySelectorAll('section.air3-card-section'));
+    for (const sec of sections) {
+      const secText = cleanText(getTextWithoutPoppers(sec));
+      if (!/following questions when submitting a proposal|screening questions/i.test(secText)) continue;
+      const qItems = Array.from(sec.querySelectorAll('ol li, ul li'));
+      for (const li of qItems) {
+        const qText = cleanText(getTextWithoutPoppers(li));
+        if (qText) screeningQuestions.push(qText);
+      }
+      if (screeningQuestions.length > 0) break;
+    }
+
+    const preferredQualifications = [];
+    const qualItems = Array.from(drawer.querySelectorAll('ul.qualification-items li'));
+    for (const li of qualItems) {
+      const labelRaw = cleanText(getTextWithoutPoppers(li.querySelector('strong')));
+      const label = labelRaw.replace(/:\s*$/, '').trim();
+      let value = '';
+      const spans = Array.from(li.querySelectorAll('span'));
+      for (const span of spans) {
+        if (hasClass(span, 'icons') || span.querySelector('.air3-icon')) continue;
+        const stxt = cleanText(getTextWithoutPoppers(span));
+        if (stxt) {
+          value = stxt;
+          break;
+        }
+      }
+      if (!value) {
+        const fullTxt = cleanText(getTextWithoutPoppers(li));
+        value = labelRaw ? cleanText(fullTxt.replace(labelRaw, '')) : fullTxt;
+      }
+
+      const iconEl = li.querySelector('.icons .air3-icon') || li.querySelector('.air3-icon');
+      const iconTitle = String(iconEl?.getAttribute?.('title') || '').toLowerCase();
+      let met = null;
+      if (iconTitle.includes('do not meet') || iconTitle.includes("don't meet") || hasClass(iconEl, 'text-danger')) {
+        met = false;
+      } else if (iconTitle.includes('meet') || hasClass(iconEl, 'text-success')) {
+        met = true;
+      }
+
+      if (label || value) {
+        preferredQualifications.push({ label, value, met });
+      }
+    }
+
+    let clientHistoryCount = null;
+    const historyTitleEl = drawer.querySelector('[data-cy="work-history-title"]');
+    if (historyTitleEl) {
+      const hTitleText = cleanText(getTextWithoutPoppers(historyTitleEl));
+      const cMatch = hTitleText.match(/\((\d+)\)/);
+      if (cMatch) clientHistoryCount = parseOptionalInt(cMatch[1]);
+    }
+
+    const clientHistory = [];
+    const historyItems = Array.from(drawer.querySelectorAll('[data-cy="jobs"] [data-cy="job"]'));
+    for (const item of historyItems.slice(0, 5)) {
+      const hTitle = cleanText(getTextWithoutPoppers(item.querySelector('[data-cy="job-title"]')));
+      if (!hTitle) continue;
+
+      let rating = '';
+      let feedback = '';
+      let freelancerName = '';
+      let ratingToFreelancer = '';
+      let feedbackToFreelancer = '';
+
+      const textBlocks = Array.from(item.querySelectorAll('.main .text-body-sm'));
+      for (const block of textBlocks) {
+        const blockText = cleanText(getTextWithoutPoppers(block));
+        const ratingVal = cleanText(getTextWithoutPoppers(block.querySelector('.air3-rating-value-text')));
+        const truncEl = block.querySelector('.air3-truncation span[tabindex="-1"]');
+        const truncText = cleanText(getTextWithoutPoppers(truncEl));
+
+        if (/^To freelancer:/i.test(blockText)) {
+          freelancerName = cleanText(getTextWithoutPoppers(block.querySelector('a')));
+          if (!ratingToFreelancer) ratingToFreelancer = ratingVal;
+          if (!feedbackToFreelancer) feedbackToFreelancer = truncText;
+        } else {
+          if (!rating) rating = ratingVal;
+          if (!feedback) feedback = truncText;
+        }
+      }
+
+      const dateRange = cleanText(getTextWithoutPoppers(item.querySelector('[data-cy="date"] .text-body-sm')));
+      const stats = cleanText(getTextWithoutPoppers(item.querySelector('[data-cy="stats"]')));
+
+      clientHistory.push({
+        title: hTitle,
+        rating,
+        feedback,
+        freelancerName,
+        ratingToFreelancer,
+        feedbackToFreelancer,
+        dateRange,
+        stats
+      });
+    }
+
+    const hasMeaningfulData = Boolean(
+      jobId ||
+      title ||
+      description ||
+      connectsRequired !== null ||
+      clientMemberSince ||
+      clientHireRate ||
+      interviewsCount !== null ||
+      projectType ||
+      screeningQuestions.length > 0 ||
+      preferredQualifications.length > 0 ||
+      clientHistory.length > 0
+    );
+    if (!hasMeaningfulData) return null;
+
+    return {
+      jobId,
+      url,
+      title,
+      postedText,
+      locationScope,
+      connectsRequired,
+      availableConnects,
+      description,
+      projectType,
+      budget,
+      experienceLevel,
+      estTime,
+      hoursPerWeek,
+      proposalsTier,
+      interviewsCount,
+      invitesSent,
+      unansweredInvites,
+      hiresCount,
+      lastViewedByClient,
+      paymentVerified,
+      phoneVerified,
+      clientLocation,
+      clientCity,
+      clientLocalTime,
+      clientJobsPosted,
+      clientHireRate,
+      clientTotalSpent,
+      clientHires,
+      clientAvgHourlyRate,
+      clientCompanyProfile,
+      clientMemberSince,
+      clientReviewsText,
+      clientRating,
+      skills,
+      screeningQuestions,
+      preferredQualifications,
+      clientHistoryCount,
+      clientHistory
+    };
+  }
+
+  function mergeJobWithDetail(feedJob, detail) {
+    const base = { ...(feedJob && typeof feedJob === 'object' ? feedJob : {}) };
+    if (!detail || typeof detail !== 'object') {
+      return { ...base, detailFetched: false };
+    }
+
+    const pickNonEmpty = (preferred, fallback) => {
+      const p = preferred != null ? String(preferred).trim() : '';
+      return p ? p : (fallback ?? '');
+    };
+
+    const mergedSkills = Array.isArray(base.skills) ? [...base.skills] : [];
+    if (Array.isArray(detail.skills) && detail.skills.length > 0) {
+      const seen = new Set(mergedSkills.map((s) => String(s).toLowerCase()));
+      for (const skill of detail.skills) {
+        const clean = String(skill || '').trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          mergedSkills.push(clean);
+        }
+      }
+    }
+
+    const feedDesc = String(base.description || '').trim();
+    const detailDesc = String(detail.description || '').trim();
+    const description =
+      detailDesc && detailDesc.length >= feedDesc.length * 0.8
+        ? detailDesc
+        : feedDesc;
+
+    return {
+      ...base,
+      url: pickNonEmpty(base.url, detail.url),
+      postedText: pickNonEmpty(base.postedText, detail.postedText),
+      budget: pickNonEmpty(base.budget, detail.budget),
+      experienceLevel: pickNonEmpty(base.experienceLevel, detail.experienceLevel),
+      estTime: pickNonEmpty(base.estTime, detail.estTime),
+      hoursPerWeek: pickNonEmpty(base.hoursPerWeek, detail.hoursPerWeek),
+      proposalsTier: pickNonEmpty(detail.proposalsTier, base.proposalsTier),
+      description,
+      skills: mergedSkills,
+      paymentVerified: base.paymentVerified != null ? base.paymentVerified : (detail.paymentVerified ?? null),
+      clientRating: pickNonEmpty(base.clientRating, detail.clientRating) || null,
+      clientLocation: pickNonEmpty(base.clientLocation, detail.clientLocation),
+      connectsRequired: typeof detail.connectsRequired === 'number' && !Number.isNaN(detail.connectsRequired)
+        ? detail.connectsRequired
+        : (base.connectsRequired ?? null),
+      availableConnects: typeof detail.availableConnects === 'number' && !Number.isNaN(detail.availableConnects)
+        ? detail.availableConnects
+        : (base.availableConnects ?? null),
+      locationScope: pickNonEmpty(detail.locationScope, base.locationScope),
+      projectType: pickNonEmpty(detail.projectType, base.projectType),
+      interviewsCount: typeof detail.interviewsCount === 'number' && !Number.isNaN(detail.interviewsCount)
+        ? detail.interviewsCount
+        : (base.interviewsCount ?? null),
+      invitesSent: typeof detail.invitesSent === 'number' && !Number.isNaN(detail.invitesSent)
+        ? detail.invitesSent
+        : (base.invitesSent ?? null),
+      unansweredInvites: typeof detail.unansweredInvites === 'number' && !Number.isNaN(detail.unansweredInvites)
+        ? detail.unansweredInvites
+        : (base.unansweredInvites ?? null),
+      hiresCount: typeof detail.hiresCount === 'number' && !Number.isNaN(detail.hiresCount)
+        ? detail.hiresCount
+        : (base.hiresCount ?? null),
+      lastViewedByClient: pickNonEmpty(detail.lastViewedByClient, base.lastViewedByClient),
+      phoneVerified: detail.phoneVerified === true ? true : (base.phoneVerified ?? null),
+      clientCity: pickNonEmpty(detail.clientCity, base.clientCity),
+      clientLocalTime: pickNonEmpty(detail.clientLocalTime, base.clientLocalTime),
+      clientJobsPosted: pickNonEmpty(detail.clientJobsPosted, base.clientJobsPosted),
+      clientHireRate: pickNonEmpty(detail.clientHireRate, base.clientHireRate),
+      clientTotalSpent: pickNonEmpty(detail.clientTotalSpent, base.clientTotalSpent),
+      clientHires: pickNonEmpty(detail.clientHires, base.clientHires),
+      clientAvgHourlyRate: pickNonEmpty(detail.clientAvgHourlyRate, base.clientAvgHourlyRate),
+      clientCompanyProfile: pickNonEmpty(detail.clientCompanyProfile, base.clientCompanyProfile),
+      clientMemberSince: pickNonEmpty(detail.clientMemberSince, base.clientMemberSince),
+      clientReviewsText: pickNonEmpty(detail.clientReviewsText, base.clientReviewsText),
+      screeningQuestions: Array.isArray(detail.screeningQuestions) && detail.screeningQuestions.length > 0
+        ? detail.screeningQuestions
+        : (Array.isArray(base.screeningQuestions) ? base.screeningQuestions : []),
+      preferredQualifications: Array.isArray(detail.preferredQualifications) && detail.preferredQualifications.length > 0
+        ? detail.preferredQualifications
+        : (Array.isArray(base.preferredQualifications) ? base.preferredQualifications : []),
+      clientHistoryCount: typeof detail.clientHistoryCount === 'number' && !Number.isNaN(detail.clientHistoryCount)
+        ? detail.clientHistoryCount
+        : (base.clientHistoryCount ?? null),
+      clientHistory: Array.isArray(detail.clientHistory) && detail.clientHistory.length > 0
+        ? detail.clientHistory
+        : (Array.isArray(base.clientHistory) ? base.clientHistory : []),
+      detailFetched: true
+    };
+  }
+
   root.UpworkFeedParser = {
     extractJobsFromDocument,
+    extractJobDetailFromDrawer,
+    mergeJobWithDetail,
     extractJobId,
     findJobTiles,
     normalizeJobUrl

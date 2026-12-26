@@ -1,11 +1,14 @@
 import {
   DEFAULT_MAX_SEEN,
   DEFAULT_SETTINGS,
+  DETAIL_FETCH_MAX_ATTEMPTS,
+  DETAIL_FETCH_RETRY_DELAY_MS,
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
   addTrackedTabId,
   computeNextDelayMinutes,
   diffJobs,
+  fetchWithStaticRetry,
   formatDurationShort,
   formatTimeHMS,
   getCandidateRecoveryTabIds,
@@ -15,6 +18,7 @@ import {
   isUpworkOrChallengeUrl,
   isWithinPrimeTime,
   matchesFilters,
+  mergeJobWithDetail,
   mergeSettings,
   pruneSeenMap,
   removeTrackedTabId,
@@ -36,6 +40,7 @@ const SETTINGS_KEY = 'radarSettings';
 const STALE_CHECK_MS = 70_000;
 const TAB_LOAD_TIMEOUT_MS = 25_000;
 const MAX_STORED_LATEST_JOBS = 50;
+const MAX_DETAIL_FETCH_PER_RUN = 5;
 
 let pendingRecoveredTabId = null;
 
@@ -628,6 +633,281 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   };
 }
 
+async function scrapeJobDetailFromDrawerOnce(tabId, jobId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    return { ok: false, abortBatch: true, reason: 'Tab My Feed sudah ditutup.' };
+  }
+  if (!isMyFeedUrl(tab?.url)) {
+    return { ok: false, abortBatch: true, reason: 'Tab tidak lagi berada di halaman My Feed.' };
+  }
+
+  try {
+    const checkParser = await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => typeof globalThis.UpworkFeedParser?.extractJobDetailFromDrawer === 'function'
+    });
+    if (!checkParser?.[0]?.result) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['lib/parser.js']
+      });
+    }
+  } catch (err) {
+    return { ok: false, reason: `Gagal memuat parser drawer: ${String(err?.message || err)}` };
+  }
+
+  const results = await chrome.scripting.executeScript({
+    target: { tabId },
+    args: [String(jobId || '')],
+    func: async (targetJobId) => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const parser = globalThis.UpworkFeedParser;
+      if (!parser || typeof parser.extractJobDetailFromDrawer !== 'function') {
+        return { ok: false, reason: 'Fungsi extractJobDetailFromDrawer tidak tersedia.' };
+      }
+
+      function isOnMyFeed() {
+        return (
+          String(location.hostname || '').toLowerCase() === 'www.upwork.com' &&
+          /^\/nx\/(?:s\/)?find-work\/my-feed\/?$/i.test(String(location.pathname || ''))
+        );
+      }
+
+      function isElementVisible(el) {
+        if (!el) return false;
+        if (el.offsetParent !== null) return true;
+        const rect = el.getBoundingClientRect?.();
+        return Boolean(rect && rect.width > 0 && rect.height > 0);
+      }
+
+      function getOpenDrawer() {
+        const nodes = Array.from(
+          document.querySelectorAll('.ngm-drawer-content, [data-test="job-details-slider"]')
+        );
+        for (const node of nodes) {
+          if (isElementVisible(node)) {
+            return node.classList?.contains('ngm-drawer-content')
+              ? node
+              : (node.closest?.('.ngm-drawer-content') || node);
+          }
+        }
+        return null;
+      }
+
+      function drawerMatchesJob(drawer, id) {
+        if (!drawer || !id) return false;
+        const uidEl = drawer.querySelector('[data-ev-opening_uid]');
+        if (uidEl && String(uidEl.getAttribute('data-ev-opening_uid') || '').trim() === id) {
+          return true;
+        }
+        const jobUidEl = drawer.querySelector('[job-uid]');
+        if (jobUidEl && String(jobUidEl.getAttribute('job-uid') || '').trim() === id) {
+          return true;
+        }
+        const newWinLink = drawer.querySelector('a[data-test="job-details-slider-new-window"]');
+        const href = String(newWinLink?.getAttribute('href') || '');
+        if (href && href.includes(id)) {
+          return true;
+        }
+        return false;
+      }
+
+      async function closeDrawer() {
+        const closeBtn =
+          document.querySelector('button[data-test="job-details-slider-close"]') ||
+          document.querySelector('button[data-test="drawer-close-mobile"]');
+        if (closeBtn) {
+          closeBtn.click();
+        } else {
+          document.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+          );
+        }
+        const closeStart = Date.now();
+        while (Date.now() - closeStart < 1_000) {
+          if (!getOpenDrawer()) return;
+          await wait(120);
+        }
+      }
+
+      function findTargetTile(id) {
+        const tiles = typeof parser.findJobTiles === 'function'
+          ? parser.findJobTiles(document)
+          : Array.from(document.querySelectorAll('[data-test="job-tile"], [data-test="JobTile"]'));
+        for (const tile of tiles) {
+          const trackerUid = String(
+            tile.querySelector('.impression-tracker')?.getAttribute('data-ev-opening_uid') || ''
+          ).trim();
+          if (trackerUid && trackerUid === id) return tile;
+          const tileUid = String(
+            tile.getAttribute?.('data-ev-opening_uid') ||
+            tile.getAttribute?.('data-ev-job-uid') ||
+            ''
+          ).trim();
+          if (tileUid && tileUid === id) return tile;
+          if (typeof parser.extractJobId === 'function') {
+            const title = String(tile.querySelector('[data-test="job-title"]')?.textContent || '');
+            if (parser.extractJobId(tile, title, '') === id) return tile;
+          }
+        }
+        return null;
+      }
+
+      function triggerClick(el) {
+        if (!el) return;
+        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+      }
+
+      if (!isOnMyFeed()) {
+        return { ok: false, abortBatch: true, reason: 'Halaman tidak berada di My Feed.' };
+      }
+
+      const existingDrawer = getOpenDrawer();
+      if (existingDrawer && !drawerMatchesJob(existingDrawer, targetJobId)) {
+        await closeDrawer();
+      }
+
+      const tile = findTargetTile(targetJobId);
+      if (!tile) {
+        return { ok: false, reason: 'Job tile tidak ditemukan di DOM.' };
+      }
+
+      try {
+        tile.scrollIntoView({ block: 'center', behavior: 'instant' });
+      } catch {
+        // Ignore scroll errors
+      }
+      await wait(150);
+
+      triggerClick(tile);
+
+      const started = Date.now();
+      const maxPollMs = 4_500;
+      let triedTitleFallback = false;
+
+      while (Date.now() - started < maxPollMs) {
+        if (!isOnMyFeed()) {
+          return { ok: false, abortBatch: true, reason: 'Halaman berpindah dari My Feed saat klik tile.' };
+        }
+
+        const drawer = getOpenDrawer();
+        if (!drawer && !triedTitleFallback && Date.now() - started >= 1_400) {
+          triedTitleFallback = true;
+          const titleEl = tile.querySelector('[data-test="job-title"]');
+          if (titleEl) {
+            triggerClick(titleEl);
+          }
+        }
+
+        if (drawer && drawerMatchesJob(drawer, targetJobId)) {
+          const hasMainContent = Boolean(
+            drawer.querySelector('[data-test="Description"]') ||
+            drawer.querySelector('[data-test="about-client-container"]')
+          );
+
+          if (hasMainContent) {
+            const hydrateStart = Date.now();
+            while (Date.now() - hydrateStart < 1_200) {
+              const hasClient = Boolean(drawer.querySelector('[data-test="about-client-container"]'));
+              const hasConnects = /Send a proposal for:\s*\d+\s*Connects?/i.test(String(drawer.innerText || ''));
+              if (hasClient && hasConnects) break;
+              await wait(200);
+            }
+            await wait(250);
+
+            const detail = parser.extractJobDetailFromDrawer(drawer);
+            await closeDrawer();
+
+            const validDetail = Boolean(
+              detail && (
+                detail.connectsRequired !== null ||
+                detail.description ||
+                detail.clientMemberSince ||
+                detail.clientHireRate ||
+                detail.interviewsCount !== null ||
+                detail.projectType
+              )
+            );
+
+            if (validDetail) {
+              return { ok: true, detail };
+            }
+            return { ok: false, reason: 'Konten drawer belum lengkap.' };
+          }
+        }
+
+        await wait(200);
+      }
+
+      await closeDrawer();
+      return { ok: false, reason: 'Timeout menunggu drawer job detail.' };
+    }
+  });
+
+  const payload = results?.[0]?.result;
+  if (!payload) {
+    return { ok: false, reason: 'Gagal mengeksekusi script pembuka drawer job.' };
+  }
+  return payload;
+}
+
+async function enrichNewJobsViaDrawer(tabId, newJobs) {
+  const list = Array.isArray(newJobs) ? newJobs : [];
+  const enrichedJobs = [...list];
+  const enrichedMap = new Map();
+  if (list.length === 0 || tabId == null) {
+    return { enrichedJobs, enrichedMap };
+  }
+
+  const targetCount = Math.min(list.length, MAX_DETAIL_FETCH_PER_RUN);
+  let abortRemaining = false;
+
+  for (let i = 0; i < targetCount; i += 1) {
+    const job = list[i];
+    if (abortRemaining) {
+      const fallback = { ...job, detailFetched: false };
+      enrichedJobs[i] = fallback;
+      enrichedMap.set(job.id, fallback);
+      continue;
+    }
+
+    await updateState({
+      checkingStartedAt: Date.now(),
+      statusMessage: `Mengambil detail job baru (${i + 1}/${targetCount})...`
+    });
+
+    const res = await fetchWithStaticRetry(
+      () => scrapeJobDetailFromDrawerOnce(tabId, job.id),
+      {
+        maxAttempts: DETAIL_FETCH_MAX_ATTEMPTS,
+        retryDelayMs: DETAIL_FETCH_RETRY_DELAY_MS
+      }
+    );
+
+    if (res.ok && res.detail) {
+      const merged = mergeJobWithDetail(job, res.detail);
+      enrichedJobs[i] = merged;
+      enrichedMap.set(job.id, merged);
+    } else {
+      const fallback = { ...job, detailFetched: false };
+      enrichedJobs[i] = fallback;
+      enrichedMap.set(job.id, fallback);
+      if (res.abortBatch) {
+        abortRemaining = true;
+      }
+    }
+
+    if (i < targetCount - 1 && !abortRemaining) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+
+  return { enrichedJobs, enrichedMap };
+}
+
 async function completeSuccessfulCheck({
   openedTabId,
   rawScrapedJobs,
@@ -651,7 +931,7 @@ async function completeSuccessfulCheck({
   const prevDetectedMap = new Map(
     (currentState.latestJobs || []).filter((j) => j?.id && j?.detectedAt).map((j) => [j.id, j.detectedAt])
   );
-  const scrapedJobs = rawScrapedJobs.map((job) => {
+  let scrapedJobs = rawScrapedJobs.map((job) => {
     const { postedAt, postedAtExact } = resolvePostedTimestamp(job, scrapedAt);
     return {
       ...job,
@@ -670,7 +950,20 @@ async function completeSuccessfulCheck({
   );
 
   const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
-  const filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
+  let filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
+
+  if (!wasBaseline && filteredNewJobs.length > 0 && openedTabId != null) {
+    try {
+      const { enrichedJobs, enrichedMap } = await enrichNewJobsViaDrawer(openedTabId, filteredNewJobs);
+      filteredNewJobs = enrichedJobs;
+      if (enrichedMap.size > 0) {
+        scrapedJobs = scrapedJobs.map((job) => enrichedMap.get(job.id) || job);
+      }
+    } catch {
+      // Fallback to My Feed data without failing the overall check
+    }
+  }
+
   const newIdSet = new Set(filteredNewJobs.map((j) => j.id));
 
   const prevNewIds = new Set(currentState.newJobIds || []);
@@ -1141,18 +1434,54 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           experienceLevel: 'Expert',
           estTime: 'Est. Time: 3 to 6 months',
           hoursPerWeek: '30+ hrs/week',
+          projectType: 'Ongoing project',
+          locationScope: 'Worldwide',
+          connectsRequired: 9,
+          availableConnects: 86,
           proposalsTier: 'Fewer than 5',
           proposalCount: 2,
+          interviewsCount: 0,
+          invitesSent: 1,
+          unansweredInvites: 1,
+          hiresCount: 0,
+          lastViewedByClient: '5 min ago',
           postedText: 'Posted just now',
           postedAt: nowTs,
           postedAtExact: true,
           detectedAt: nowTs,
           paymentVerified: true,
+          phoneVerified: true,
           clientRating: '5.0',
           clientLocation: 'Indonesia',
+          clientLocalTime: '5:46 PM',
+          clientTotalSpent: '$12K total spent',
+          clientHires: '5 hires, 1 active',
+          clientHireRate: '75% hire rate, 1 open job',
+          clientMemberSince: 'Member since Jan 10, 2024',
+          clientHistoryCount: 2,
+          clientHistory: [
+            {
+              title: 'Full-Stack Web Dashboard',
+              rating: '5.0',
+              feedback: 'Clear communication and fast feedback throughout the project.',
+              freelancerName: 'Alex B.',
+              ratingToFreelancer: '5.0',
+              feedbackToFreelancer: 'Great work and very reliable.',
+              dateRange: 'May 2026 - Jul 2026',
+              stats: 'Fixed-price $1,200.00'
+            }
+          ],
           skills: ['JavaScript', 'Node.js', 'React', 'TypeScript', 'Chrome Extension', 'REST API'],
+          preferredQualifications: [
+            { label: 'Location', value: 'Indonesia', met: true }
+          ],
+          screeningQuestions: [
+            'Bagikan contoh proyek serupa yang pernah Anda kerjakan.',
+            'Kapan Anda bisa mulai dan berapa jam per minggu yang tersedia?'
+          ],
           description: 'Ini adalah contoh pesan notifikasi detail dari ekstensi Upwork Feed Radar. Jika pesan ini tampil rapi dengan tombol Buka Job di bawah, berarti integrasi Telegram sudah siap digunakan!',
-          isHiringNow: true
+          isHiringNow: true,
+          detailFetched: true
         }];
         return await sendTelegramAlert(sample, token, chatId);
       }
@@ -1181,14 +1510,44 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           url: UPWORK_FEED_URL,
           budget: 'Fixed-price: $1,200',
           experienceLevel: 'Intermediate',
+          projectType: 'Ongoing project',
+          locationScope: 'Worldwide',
+          connectsRequired: 9,
           proposalsTier: 'Fewer than 5',
+          interviewsCount: 0,
+          invitesSent: 0,
+          hiresCount: 0,
+          lastViewedByClient: '10 min ago',
           postedText: 'Posted just now',
           description: 'Ini adalah pesan uji coba dari ekstensi Upwork Feed Radar.',
           paymentVerified: true,
+          phoneVerified: true,
           clientRating: '4.9',
           clientLocation: 'United States',
+          clientLocalTime: '9:15 AM',
+          clientTotalSpent: '$8K total spent',
+          clientHires: '4 hires, 1 active',
+          clientHireRate: '60% hire rate, 2 open jobs',
+          clientMemberSince: 'Member since Mar 5, 2023',
+          clientHistoryCount: 1,
+          clientHistory: [
+            {
+              title: 'React Admin Portal',
+              rating: '5.0',
+              feedback: 'Great client to work with.',
+              dateRange: 'Apr 2026 - Jun 2026',
+              stats: 'Fixed-price $800.00'
+            }
+          ],
           skills: ['Node.js', 'React', 'TypeScript'],
-          isHiringNow: false
+          preferredQualifications: [
+            { label: 'Job Success Score', value: 'At least 90%', met: true }
+          ],
+          screeningQuestions: [
+            'Share links to 2 similar projects you have built.'
+          ],
+          isHiringNow: false,
+          detailFetched: true
         }];
         return await sendWebhookAlert(sample, url);
       }
