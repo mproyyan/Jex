@@ -2,6 +2,7 @@
 example.html
 upwork-job.html
 sidebar.html
+upwork-job-login.html
 
 # Docker Chromium profile / session data
 chrome-config/

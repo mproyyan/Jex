@@ -7,6 +7,7 @@ import {
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
   addTrackedTabId,
+  buildIncognitoJobDetailUrl,
   computeNextDelayMinutes,
   decodeUpworkSnowflakeMs,
   diffJobs,
@@ -16,6 +17,7 @@ import {
   getCandidateRecoveryTabIds,
   getRedirectRetryDelaySeconds,
   getRetryDelaySeconds,
+  isJobDetailUrl,
   isMyFeedUrl,
   isUpworkDomainUrl,
   isUpworkOrChallengeUrl,
@@ -163,6 +165,11 @@ assert.ok(Math.abs(maxJitter - (3 + 25 / 60)) < 1e-9);
 
 // 7. mergeSettings bounds and tabMode exclusivity
 assert.equal(DEFAULT_SETTINGS.tabMode, 'replace');
+assert.equal(DEFAULT_SETTINGS.detailFetchMode, 'incognito');
+assert.equal(mergeSettings({ detailFetchMode: 'incognito' }).detailFetchMode, 'incognito');
+assert.equal(mergeSettings({ detailFetchMode: 'normal' }).detailFetchMode, 'normal');
+assert.equal(mergeSettings({ detailFetchMode: 'off' }).detailFetchMode, 'off');
+assert.equal(mergeSettings({ detailFetchMode: 'invalid' }).detailFetchMode, 'incognito');
 
 const sReplace = mergeSettings({ tabMode: 'replace', autoCloseTab: true, reuseTab: true });
 assert.equal(sReplace.tabMode, 'replace');
@@ -448,5 +455,42 @@ assert.deepEqual(kept.screeningQuestions, ['Share 2 links.', 'When can you start
 assert.deepEqual(kept.preferredQualifications, [{ label: 'Location', value: 'India', met: false }]);
 assert.equal(kept.clientHistory.length, 1);
 assert.equal(kept.clientHistoryCount, 3);
+
+// Prefer fresher detail.proposalCount and exact detail.postedAt when feed timestamp is estimated
+const exactMs = Date.parse('2026-12-26T11:37:40.239Z');
+const upgraded = mergeJobWithDetail(
+  { ...baseFeedJob, postedAt: exactMs - 60_000, postedAtExact: false },
+  { proposalCount: 52, postedAt: exactMs, postedAtExact: true }
+);
+assert.equal(upgraded.proposalCount, 52);
+assert.equal(upgraded.postedAt, exactMs);
+assert.equal(upgraded.postedAtExact, true);
+
+// 14. buildIncognitoJobDetailUrl & isJobDetailUrl
+assert.equal(
+  buildIncognitoJobDetailUrl({
+    id: '2136788530034767806',
+    url: 'https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed'
+  }),
+  'https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fmy-feed%2Fdetails%2F~022136788530034767806'
+);
+assert.equal(
+  buildIncognitoJobDetailUrl({ id: '2136788530034767806' }),
+  'https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fmy-feed%2Fdetails%2F~022136788530034767806'
+);
+assert.equal(buildIncognitoJobDetailUrl({ id: 'not-numeric', url: '' }), '');
+
+assert.equal(
+  isJobDetailUrl('https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fmy-feed%2Fdetails%2F~022136788530034767806'),
+  true
+);
+assert.equal(
+  isJobDetailUrl('https://www.upwork.com/freelance-jobs/apply/Full-Stack-Developer_~022136788530034767806/'),
+  true
+);
+assert.equal(isJobDetailUrl('https://www.upwork.com/nx/find-work/my-feed'), false);
+assert.equal(isJobDetailUrl('https://www.upwork.com/ab/account-security/login'), false);
+assert.equal(isJobDetailUrl('https://example.com/jobs/~02123'), false);
+assert.equal(isJobDetailUrl('invalid-url'), false);
 
 console.log('ALL logic tests passed!');

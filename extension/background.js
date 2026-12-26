@@ -6,6 +6,7 @@ import {
   MAX_RETRY_FAILURES,
   UPWORK_FEED_URL,
   addTrackedTabId,
+  buildIncognitoJobDetailUrl,
   computeNextDelayMinutes,
   diffJobs,
   fetchWithStaticRetry,
@@ -13,6 +14,7 @@ import {
   formatTimeHMS,
   getCandidateRecoveryTabIds,
   getRetryDelaySeconds,
+  isJobDetailUrl,
   isMyFeedUrl,
   isUpworkDomainUrl,
   isUpworkOrChallengeUrl,
@@ -633,236 +635,193 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   };
 }
 
-async function scrapeJobDetailFromDrawerOnce(tabId, jobId) {
-  let tab;
-  try {
-    tab = await chrome.tabs.get(tabId);
-  } catch {
-    return { ok: false, abortBatch: true, reason: 'Tab My Feed sudah ditutup.' };
-  }
-  if (!isMyFeedUrl(tab?.url)) {
-    return { ok: false, abortBatch: true, reason: 'Tab tidak lagi berada di halaman My Feed.' };
+async function scrapeJobDetailInTab(tabId, { isLoggedInMode = false } = {}) {
+  await waitForTabComplete(tabId, 20_000);
+
+  const loadedTab = await chrome.tabs.get(tabId);
+  const loadedUrl = String(loadedTab?.url || '');
+  if (!isJobDetailUrl(loadedUrl)) {
+    return { ok: false, reason: `Halaman detail ter-redirect ke ${summarizeShortUrl(loadedUrl)}.` };
   }
 
-  try {
-    const checkParser = await chrome.scripting.executeScript({
-      target: { tabId },
-      func: () => typeof globalThis.UpworkFeedParser?.extractJobDetailFromDrawer === 'function'
-    });
-    if (!checkParser?.[0]?.result) {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        files: ['lib/parser.js']
-      });
-    }
-  } catch (err) {
-    return { ok: false, reason: `Gagal memuat parser drawer: ${String(err?.message || err)}` };
-  }
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    files: ['lib/parser.js']
+  });
 
   const results = await chrome.scripting.executeScript({
     target: { tabId },
-    args: [String(jobId || '')],
-    func: async (targetJobId) => {
+    args: [Boolean(isLoggedInMode)],
+    func: async (loggedIn) => {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       const parser = globalThis.UpworkFeedParser;
-      if (!parser || typeof parser.extractJobDetailFromDrawer !== 'function') {
-        return { ok: false, reason: 'Fungsi extractJobDetailFromDrawer tidak tersedia.' };
+      if (!parser || typeof parser.extractJobDetailFromJobPage !== 'function') {
+        return { ok: false, reason: 'Fungsi extractJobDetailFromJobPage tidak tersedia.' };
       }
 
-      function isOnMyFeed() {
-        return (
-          String(location.hostname || '').toLowerCase() === 'www.upwork.com' &&
-          /^\/nx\/(?:s\/)?find-work\/my-feed\/?$/i.test(String(location.pathname || ''))
+      function detectChallenge() {
+        const title = String(document.title || '').toLowerCase();
+        const bodyText = String(document.body?.innerText || '').slice(0, 2000).toLowerCase();
+        const hasCloudflareFrame = Boolean(
+          document.querySelector(
+            'iframe[src*="challenges.cloudflare.com"], #challenge-running, #cf-challenge-running, #challenge-stage, #challenge-form, .cf-turnstile, .cf-browser-verification'
+          )
         );
+        const challengeText =
+          title.includes('just a moment') ||
+          title.includes('attention required') ||
+          title.includes('tunggu sebentar') ||
+          bodyText.includes('verify you are human') ||
+          bodyText.includes('checking your browser') ||
+          bodyText.includes('performing security verification') ||
+          bodyText.includes('verifikasi bahwa anda manusia') ||
+          bodyText.includes('memeriksa keamanan');
+        return hasCloudflareFrame || challengeText;
       }
 
-      function isElementVisible(el) {
-        if (!el) return false;
-        if (el.offsetParent !== null) return true;
-        const rect = el.getBoundingClientRect?.();
-        return Boolean(rect && rect.width > 0 && rect.height > 0);
+      if (detectChallenge()) {
+        return {
+          ok: false,
+          isChallenge: true,
+          abortBatch: true,
+          reason: 'Cloudflare challenge terdeteksi pada halaman detail job.'
+        };
       }
-
-      function getOpenDrawer() {
-        const nodes = Array.from(
-          document.querySelectorAll('.ngm-drawer-content, [data-test="job-details-slider"]')
-        );
-        for (const node of nodes) {
-          if (isElementVisible(node)) {
-            return node.classList?.contains('ngm-drawer-content')
-              ? node
-              : (node.closest?.('.ngm-drawer-content') || node);
-          }
-        }
-        return null;
-      }
-
-      function drawerMatchesJob(drawer, id) {
-        if (!drawer || !id) return false;
-        const uidEl = drawer.querySelector('[data-ev-opening_uid]');
-        if (uidEl && String(uidEl.getAttribute('data-ev-opening_uid') || '').trim() === id) {
-          return true;
-        }
-        const jobUidEl = drawer.querySelector('[job-uid]');
-        if (jobUidEl && String(jobUidEl.getAttribute('job-uid') || '').trim() === id) {
-          return true;
-        }
-        const newWinLink = drawer.querySelector('a[data-test="job-details-slider-new-window"]');
-        const href = String(newWinLink?.getAttribute('href') || '');
-        if (href && href.includes(id)) {
-          return true;
-        }
-        return false;
-      }
-
-      async function closeDrawer() {
-        const closeBtn =
-          document.querySelector('button[data-test="job-details-slider-close"]') ||
-          document.querySelector('button[data-test="drawer-close-mobile"]');
-        if (closeBtn) {
-          closeBtn.click();
-        } else {
-          document.dispatchEvent(
-            new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
-          );
-        }
-        const closeStart = Date.now();
-        while (Date.now() - closeStart < 1_000) {
-          if (!getOpenDrawer()) return;
-          await wait(120);
-        }
-      }
-
-      function findTargetTile(id) {
-        const tiles = typeof parser.findJobTiles === 'function'
-          ? parser.findJobTiles(document)
-          : Array.from(document.querySelectorAll('[data-test="job-tile"], [data-test="JobTile"]'));
-        for (const tile of tiles) {
-          const trackerUid = String(
-            tile.querySelector('.impression-tracker')?.getAttribute('data-ev-opening_uid') || ''
-          ).trim();
-          if (trackerUid && trackerUid === id) return tile;
-          const tileUid = String(
-            tile.getAttribute?.('data-ev-opening_uid') ||
-            tile.getAttribute?.('data-ev-job-uid') ||
-            ''
-          ).trim();
-          if (tileUid && tileUid === id) return tile;
-          if (typeof parser.extractJobId === 'function') {
-            const title = String(tile.querySelector('[data-test="job-title"]')?.textContent || '');
-            if (parser.extractJobId(tile, title, '') === id) return tile;
-          }
-        }
-        return null;
-      }
-
-      function triggerClick(el) {
-        if (!el) return;
-        el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      }
-
-      if (!isOnMyFeed()) {
-        return { ok: false, abortBatch: true, reason: 'Halaman tidak berada di My Feed.' };
-      }
-
-      const existingDrawer = getOpenDrawer();
-      if (existingDrawer && !drawerMatchesJob(existingDrawer, targetJobId)) {
-        await closeDrawer();
-      }
-
-      const tile = findTargetTile(targetJobId);
-      if (!tile) {
-        return { ok: false, reason: 'Job tile tidak ditemukan di DOM.' };
-      }
-
-      try {
-        tile.scrollIntoView({ block: 'center', behavior: 'instant' });
-      } catch {
-        // Ignore scroll errors
-      }
-      await wait(150);
-
-      triggerClick(tile);
 
       const started = Date.now();
-      const maxPollMs = 4_500;
-      let triedTitleFallback = false;
-
-      while (Date.now() - started < maxPollMs) {
-        if (!isOnMyFeed()) {
-          return { ok: false, abortBatch: true, reason: 'Halaman berpindah dari My Feed saat klik tile.' };
+      while (Date.now() - started < 5_000) {
+        if (detectChallenge()) {
+          return {
+            ok: false,
+            isChallenge: true,
+            abortBatch: true,
+            reason: 'Cloudflare challenge terdeteksi pada halaman detail job.'
+          };
         }
 
-        const drawer = getOpenDrawer();
-        if (!drawer && !triedTitleFallback && Date.now() - started >= 1_400) {
-          triedTitleFallback = true;
-          const titleEl = tile.querySelector('[data-test="job-title"]');
-          if (titleEl) {
-            triggerClick(titleEl);
-          }
-        }
-
-        if (drawer && drawerMatchesJob(drawer, targetJobId)) {
-          const hasMainContent = Boolean(
-            drawer.querySelector('[data-test="Description"]') ||
-            drawer.querySelector('[data-test="about-client-container"]')
-          );
-
-          if (hasMainContent) {
+        const hasPayload = Boolean(
+          document.getElementById('__NUXT_DATA__') ||
+          document.querySelector('[data-test="about-client-container"]') ||
+          document.querySelector('[data-test="Description"]') ||
+          document.querySelector('.cfe-about-client-v2')
+        );
+        if (hasPayload) {
+          if (loggedIn) {
             const hydrateStart = Date.now();
-            while (Date.now() - hydrateStart < 1_200) {
-              const hasClient = Boolean(drawer.querySelector('[data-test="about-client-container"]'));
-              const hasConnects = /Send a proposal for:\s*\d+\s*Connects?/i.test(String(drawer.innerText || ''));
+            while (Date.now() - hydrateStart < 1_000) {
+              const hasClient = Boolean(document.querySelector('[data-test="about-client-container"]'));
+              const hasConnects = /Send a proposal for:\s*\d+\s*Connects?/i.test(String(document.body?.innerText || ''));
               if (hasClient && hasConnects) break;
               await wait(200);
             }
-            await wait(250);
-
-            const detail = parser.extractJobDetailFromDrawer(drawer);
-            await closeDrawer();
-
-            const validDetail = Boolean(
-              detail && (
-                detail.connectsRequired !== null ||
-                detail.description ||
-                detail.clientMemberSince ||
-                detail.clientHireRate ||
-                detail.interviewsCount !== null ||
-                detail.projectType
-              )
-            );
-
-            if (validDetail) {
-              return { ok: true, detail };
-            }
-            return { ok: false, reason: 'Konten drawer belum lengkap.' };
+          }
+          await wait(250);
+          const detail = parser.extractJobDetailFromJobPage(document);
+          if (detail) {
+            return { ok: true, detail };
           }
         }
-
-        await wait(200);
+        await wait(250);
       }
 
-      await closeDrawer();
-      return { ok: false, reason: 'Timeout menunggu drawer job detail.' };
+      const finalDetail = parser.extractJobDetailFromJobPage(document);
+      if (finalDetail) {
+        return { ok: true, detail: finalDetail };
+      }
+      return { ok: false, reason: 'Detail job tidak ditemukan pada halaman.' };
     }
   });
 
   const payload = results?.[0]?.result;
   if (!payload) {
-    return { ok: false, reason: 'Gagal mengeksekusi script pembuka drawer job.' };
+    return { ok: false, reason: 'Gagal mengeksekusi script pembaca detail job.' };
   }
   return payload;
 }
 
-async function enrichNewJobsViaDrawer(tabId, newJobs) {
+async function fetchJobDetailViaIncognitoOnce(job) {
+  const detailUrl = buildIncognitoJobDetailUrl(job);
+  if (!detailUrl) {
+    return { ok: false, reason: 'URL detail job tidak valid.' };
+  }
+
+  let win = null;
+  try {
+    win = await chrome.windows.create({
+      url: detailUrl,
+      incognito: true,
+      focused: false
+    });
+    const tabId = win?.tabs?.[0]?.id;
+    if (tabId == null) {
+      return { ok: false, reason: 'Gagal membuka tab incognito untuk detail job.' };
+    }
+
+    return await scrapeJobDetailInTab(tabId, { isLoggedInMode: false });
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err || 'Gagal membuka window incognito.') };
+  } finally {
+    if (win?.id != null) {
+      await chrome.windows.remove(win.id).catch(() => { });
+    }
+  }
+}
+
+async function fetchJobDetailViaNormalTabOnce(job) {
+  const detailUrl = buildIncognitoJobDetailUrl(job);
+  if (!detailUrl) {
+    return { ok: false, reason: 'URL detail job tidak valid.' };
+  }
+
+  let tab = null;
+  try {
+    tab = await chrome.tabs.create({
+      url: detailUrl,
+      active: false
+    });
+    if (tab?.id == null) {
+      return { ok: false, reason: 'Gagal membuka tab normal untuk detail job.' };
+    }
+
+    return await scrapeJobDetailInTab(tab.id, { isLoggedInMode: true });
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err || 'Gagal membuka tab detail job.') };
+  } finally {
+    if (tab?.id != null) {
+      await chrome.tabs.remove(tab.id).catch(() => { });
+    }
+  }
+}
+
+async function enrichNewJobs(newJobs, settings) {
   const list = Array.isArray(newJobs) ? newJobs : [];
   const enrichedJobs = [...list];
   const enrichedMap = new Map();
-  if (list.length === 0 || tabId == null) {
-    return { enrichedJobs, enrichedMap };
+  const mode = settings?.detailFetchMode || 'incognito';
+
+  if (list.length === 0 || mode === 'off') {
+    return { enrichedJobs, enrichedMap, incognitoNotAllowed: false };
+  }
+
+  if (mode === 'incognito') {
+    let allowed = false;
+    try {
+      allowed = await chrome.extension.isAllowedIncognitoAccess();
+    } catch {
+      allowed = false;
+    }
+    if (!allowed) {
+      for (let i = 0; i < list.length; i += 1) {
+        const fallback = { ...list[i], detailFetched: false };
+        enrichedJobs[i] = fallback;
+        enrichedMap.set(list[i].id, fallback);
+      }
+      return { enrichedJobs, enrichedMap, incognitoNotAllowed: true };
+    }
   }
 
   const targetCount = Math.min(list.length, MAX_DETAIL_FETCH_PER_RUN);
+  const modeLabel = mode === 'normal' ? 'browser normal' : 'incognito';
   let abortRemaining = false;
 
   for (let i = 0; i < targetCount; i += 1) {
@@ -876,16 +835,17 @@ async function enrichNewJobsViaDrawer(tabId, newJobs) {
 
     await updateState({
       checkingStartedAt: Date.now(),
-      statusMessage: `Mengambil detail job baru (${i + 1}/${targetCount})...`
+      statusMessage: `Mengambil detail job baru via ${modeLabel} (${i + 1}/${targetCount})...`
     });
 
-    const res = await fetchWithStaticRetry(
-      () => scrapeJobDetailFromDrawerOnce(tabId, job.id),
-      {
-        maxAttempts: DETAIL_FETCH_MAX_ATTEMPTS,
-        retryDelayMs: DETAIL_FETCH_RETRY_DELAY_MS
-      }
-    );
+    const fetcher = mode === 'normal'
+      ? () => fetchJobDetailViaNormalTabOnce(job)
+      : () => fetchJobDetailViaIncognitoOnce(job);
+
+    const res = await fetchWithStaticRetry(fetcher, {
+      maxAttempts: DETAIL_FETCH_MAX_ATTEMPTS,
+      retryDelayMs: DETAIL_FETCH_RETRY_DELAY_MS
+    });
 
     if (res.ok && res.detail) {
       const merged = mergeJobWithDetail(job, res.detail);
@@ -901,11 +861,11 @@ async function enrichNewJobsViaDrawer(tabId, newJobs) {
     }
 
     if (i < targetCount - 1 && !abortRemaining) {
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await new Promise((resolve) => setTimeout(resolve, 500));
     }
   }
 
-  return { enrichedJobs, enrichedMap };
+  return { enrichedJobs, enrichedMap, incognitoNotAllowed: false };
 }
 
 async function completeSuccessfulCheck({
@@ -952,9 +912,9 @@ async function completeSuccessfulCheck({
   const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
   let filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
 
-  if (!wasBaseline && filteredNewJobs.length > 0 && openedTabId != null) {
+  if (!wasBaseline && filteredNewJobs.length > 0) {
     try {
-      const { enrichedJobs, enrichedMap } = await enrichNewJobsViaDrawer(openedTabId, filteredNewJobs);
+      const { enrichedJobs, enrichedMap } = await enrichNewJobs(filteredNewJobs, settings);
       filteredNewJobs = enrichedJobs;
       if (enrichedMap.size > 0) {
         scrapedJobs = scrapedJobs.map((job) => enrichedMap.get(job.id) || job);

@@ -174,25 +174,36 @@ function buildDom(markup) {
   const doc = new LiteNode('document', '#document');
   const stack = [doc];
 
-  // Skip script and style contents cleanly so CSS/JS doesn't confuse tag matching
-  const tokenRe = /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)([^>]*?)(\/?)>|([^<]+)/gi;
+  // Skip script and style contents cleanly, while preserving <script id="__NUXT_DATA__">
+  const tokenRe = /<!--[\s\S]*?-->|<script\b([^>]*)>([\s\S]*?)<\/script>|<style\b[^>]*>[\s\S]*?<\/style>|<\/([a-zA-Z0-9-]+)\s*>|<([a-zA-Z0-9-]+)([^>]*?)(\/?)>|([^<]+)/gi;
   let m;
   while ((m = tokenRe.exec(markup)) !== null) {
-    if (m[0].startsWith('<!--') || /^<(script|style)\b/i.test(m[0])) {
+    if (m[0].startsWith('<!--') || /^<style\b/i.test(m[0])) {
       continue;
     }
-    if (m[1]) {
-      const endTag = m[1].toLowerCase();
+    if (/^<script\b/i.test(m[0])) {
+      const scriptAttrs = parseAttributes(m[1] || '');
+      if (scriptAttrs.id === '__NUXT_DATA__') {
+        const scriptEl = new LiteNode('element', 'script', scriptAttrs);
+        const parent = stack[stack.length - 1];
+        scriptEl.parentElement = parent;
+        scriptEl.childNodes.push(new LiteNode('text', '#text', {}, m[2] || ''));
+        parent.childNodes.push(scriptEl);
+      }
+      continue;
+    }
+    if (m[3]) {
+      const endTag = m[3].toLowerCase();
       for (let i = stack.length - 1; i > 0; i -= 1) {
         if (stack[i].tagName === endTag) {
           stack.length = i;
           break;
         }
       }
-    } else if (m[2]) {
-      const tag = m[2].toLowerCase();
-      const attrs = parseAttributes(m[3] || '');
-      const selfClosing = m[4] === '/' || VOID_TAGS.has(tag);
+    } else if (m[4]) {
+      const tag = m[4].toLowerCase();
+      const attrs = parseAttributes(m[5] || '');
+      const selfClosing = m[6] === '/' || VOID_TAGS.has(tag);
       const el = new LiteNode('element', tag, attrs);
       const parent = stack[stack.length - 1];
       el.parentElement = parent;
@@ -200,8 +211,8 @@ function buildDom(markup) {
       if (!selfClosing) {
         stack.push(el);
       }
-    } else if (m[5]) {
-      const textNode = new LiteNode('text', '#text', {}, decodeEntities(m[5]));
+    } else if (m[7]) {
+      const textNode = new LiteNode('text', '#text', {}, decodeEntities(m[7]));
       stack[stack.length - 1].childNodes.push(textNode);
     }
   }
@@ -555,7 +566,155 @@ assert.deepEqual(screeningDetail.preferredQualifications, [
   { label: 'Location', value: 'India', met: false }
 ]);
 
-console.log(`ALL parser tests passed! (${jobs.length} jobs extracted cleanly + sidebar drawer verified)`);
+// Visitor / incognito job detail test against real upwork-job.html fixture
+const upworkJobHtml = fs.readFileSync(path.join(rootDir, 'upwork-job.html'), 'utf8');
+const upworkJobDoc = buildDom(upworkJobHtml);
+const visitorDetail = JSON.parse(
+  JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromVisitorPage(upworkJobDoc))
+);
+
+assert.ok(visitorDetail, 'Expected visitorDetail to be extracted from upwork-job.html');
+assert.equal(visitorDetail.jobId, '2136788530034767806');
+assert.equal(
+  visitorDetail.url,
+  'https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fnx%2Ffind-work%2Fmy-feed'
+);
+assert.equal(visitorDetail.title, 'Full-Stack Developer – Remote, Project-Based Opportunity at Inside Brain');
+assert.equal(visitorDetail.budget, 'Hourly: $5-$10');
+assert.equal(visitorDetail.experienceLevel, 'Expert');
+assert.equal(visitorDetail.estTime, 'More than 6 months');
+assert.equal(visitorDetail.hoursPerWeek, 'More than 30 hrs/week');
+assert.equal(visitorDetail.projectType, 'Ongoing project');
+assert.equal(visitorDetail.locationScope, 'Worldwide');
+assert.equal(visitorDetail.proposalsTier, '50+');
+assert.equal(visitorDetail.proposalCount, 52);
+assert.equal(visitorDetail.interviewsCount, 15);
+assert.equal(visitorDetail.invitesSent, 18);
+assert.equal(visitorDetail.unansweredInvites, 3);
+assert.equal(visitorDetail.hiresCount, 0);
+assert.equal(visitorDetail.lastViewedByClient, '18 minutes ago');
+assert.equal(visitorDetail.paymentVerified, true);
+assert.equal(visitorDetail.clientRating, '5.0');
+assert.equal(visitorDetail.clientReviewsText, '5.0 of 26 reviews');
+assert.equal(visitorDetail.clientLocation, 'United Arab Emirates');
+assert.equal(visitorDetail.clientCity, 'Dubai');
+assert.equal(visitorDetail.clientLocalTime, '7:23 PM');
+assert.equal(visitorDetail.clientTotalSpent, '$18K total spent');
+assert.equal(visitorDetail.clientHires, '36 hires, 7 active');
+assert.equal(visitorDetail.clientCompanyProfile, 'Art & Design • Small company (2-9 people)');
+assert.equal(visitorDetail.clientMemberSince, 'Member since Oct 9, 2024');
+assert.equal(visitorDetail.postedAt, Date.parse('2026-12-26T11:37:40.239Z'));
+assert.equal(visitorDetail.postedAtExact, true);
+assert.equal(visitorDetail.skills.length, 10);
+assert.ok(visitorDetail.skills.includes('Full-Stack Development'));
+assert.ok(visitorDetail.skills.includes('React'));
+assert.ok(visitorDetail.skills.includes('Node.js'));
+assert.ok(visitorDetail.skills.includes('Python'));
+assert.ok(visitorDetail.skills.includes('SaaS Development'));
+assert.ok(!visitorDetail.description.includes('&NoBreak;'), 'Expected &NoBreak; to be stripped from description');
+
+// DOM-only visitor page fallback (without __NUXT_DATA__)
+const domOnlyVisitorHtml = `
+  <html><body>
+    <h1>DOM Fallback Job Title</h1>
+    <div data-test="Description"><p>Simple visitor DOM description.</p></div>
+    <ul class="client-activity-items">
+      <li class="ca-item"><span class="title">Proposals:</span><span class="value">20 to 50</span></li>
+      <li class="ca-item"><span class="title">Last viewed by client:</span><span class="value">5 minutes ago</span></li>
+      <li class="ca-item"><span class="title">Interviewing:</span><div class="value">2</div></li>
+      <li class="ca-item"><span class="title">Invites sent:</span><div class="value">4</div></li>
+      <li class="ca-item"><span class="title">Unanswered invites:</span><div class="value">1</div></li>
+    </ul>
+    <div class="cfe-about-client-v2">
+      <div data-qa="client-contract-date"><small>Member since Feb 1, 2022</small></div>
+      <li data-qa="client-location"><strong>Singapore</strong><span>Singapore</span><span>8:00 PM</span></li>
+      <strong data-qa="client-spend">$5K total spent</strong>
+      <div data-qa="client-hires">12 hires, 3 active</div>
+      <li data-qa="client-company-profile">
+        <strong data-qa="client-company-profile-industry">Tech &amp; IT</strong>
+        <div data-qa="client-company-profile-size">Individual client</div>
+      </li>
+    </div>
+    <div class="skills-list"><span class="air3-badge">Vue.js</span></div>
+  </body></html>
+`;
+const domOnlyDetail = JSON.parse(
+  JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromVisitorPage(buildDom(domOnlyVisitorHtml)))
+);
+assert.equal(domOnlyDetail.title, 'DOM Fallback Job Title');
+assert.equal(domOnlyDetail.description, 'Simple visitor DOM description.');
+assert.equal(domOnlyDetail.proposalsTier, '20 to 50');
+assert.equal(domOnlyDetail.lastViewedByClient, '5 minutes ago');
+assert.equal(domOnlyDetail.interviewsCount, 2);
+assert.equal(domOnlyDetail.invitesSent, 4);
+assert.equal(domOnlyDetail.unansweredInvites, 1);
+assert.equal(domOnlyDetail.clientMemberSince, 'Member since Feb 1, 2022');
+assert.equal(domOnlyDetail.clientLocation, 'Singapore');
+assert.equal(domOnlyDetail.clientLocalTime, '8:00 PM');
+assert.equal(domOnlyDetail.clientTotalSpent, '$5K total spent');
+assert.equal(domOnlyDetail.clientHires, '12 hires, 3 active');
+assert.equal(domOnlyDetail.clientCompanyProfile, 'Tech & IT • Individual client');
+assert.deepEqual(domOnlyDetail.skills, ['Vue.js']);
+
+// Unified entry point against incognito upwork-job.html
+const unifiedVisitorDetail = JSON.parse(
+  JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromJobPage(upworkJobDoc))
+);
+assert.equal(unifiedVisitorDetail.jobId, '2136788530034767806');
+assert.equal(unifiedVisitorDetail.proposalCount, 52);
+assert.equal(unifiedVisitorDetail.clientTotalSpent, '$18K total spent');
+
+// Unified entry point against logged-in full page upwork-job-login.html
+const loginJobHtml = fs.readFileSync(path.join(rootDir, 'upwork-job-login.html'), 'utf8');
+const loginJobDoc = buildDom(loginJobHtml);
+const loginDetail = JSON.parse(
+  JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromJobPage(loginJobDoc))
+);
+
+assert.ok(loginDetail, 'Expected loginDetail to be extracted from upwork-job-login.html');
+assert.equal(loginDetail.jobId, '2136668848229977372');
+assert.equal(loginDetail.title, 'Manual Testers For A Mobile App (iOS)');
+assert.equal(loginDetail.connectsRequired, 11);
+assert.equal(loginDetail.availableConnects, 86);
+assert.equal(loginDetail.budget, 'Fixed-price: $5');
+assert.equal(loginDetail.experienceLevel, 'Entry level');
+assert.equal(loginDetail.projectType, 'One-time project');
+assert.equal(loginDetail.locationScope, 'Worldwide');
+assert.equal(loginDetail.proposalsTier, '20 to 50');
+assert.equal(loginDetail.proposalCount, 32);
+assert.equal(loginDetail.interviewsCount, 0);
+assert.equal(loginDetail.invitesSent, 0);
+assert.equal(loginDetail.unansweredInvites, 0);
+assert.equal(loginDetail.hiresCount, 0);
+assert.equal(loginDetail.lastViewedByClient, '11 hours ago');
+assert.equal(loginDetail.paymentVerified, true);
+assert.equal(loginDetail.phoneVerified, true);
+assert.equal(loginDetail.clientReviewsText, '4.99 of 1,639 reviews');
+assert.equal(loginDetail.clientLocation, 'ARE');
+assert.equal(loginDetail.clientCity, 'Abu Dhabi');
+assert.equal(loginDetail.clientLocalTime, '3:31 PM');
+assert.equal(loginDetail.clientJobsPosted, '102 jobs posted');
+assert.equal(loginDetail.clientHireRate, '100% hire rate, 5 open jobs');
+assert.equal(loginDetail.clientTotalSpent, '$23K total spent');
+assert.equal(loginDetail.clientHires, '2,113 hires, 59 active');
+assert.equal(loginDetail.clientAvgHourlyRate, '$27.24 /hr avg hourly rate paid');
+assert.equal(loginDetail.clientMemberSince, 'Member since Nov 21, 2024');
+assert.equal(loginDetail.postedAt, Date.parse('2026-12-26T03:42:05.859Z'));
+assert.equal(loginDetail.postedAtExact, true);
+assert.ok(loginDetail.skills.includes('Bug Tracking & Reports'));
+assert.ok(loginDetail.skills.includes('Mobile App Testing'));
+assert.ok(loginDetail.skills.includes('Manual Testing'));
+assert.ok(loginDetail.skills.includes('Functional Testing'));
+assert.equal(loginDetail.clientHistoryCount, 50);
+assert.equal(loginDetail.clientHistory.length, 5);
+assert.equal(loginDetail.clientHistory[0].feedback, '');
+assert.equal(loginDetail.clientHistory[0].freelancerName, 'Alireza K.');
+assert.equal(loginDetail.clientHistory[0].stats, 'Fixed-price $5.00');
+assert.equal(loginDetail.clientHistory[1].rating, '5.0');
+assert.ok(loginDetail.clientHistory[1].feedback.includes('Stephanie'));
+assert.equal(loginDetail.clientHistory[1].freelancerName, 'Iryna N.');
+
+console.log(`ALL parser tests passed! (${jobs.length} jobs extracted cleanly + sidebar drawer, visitor & login pages verified)`);
 for (const [i, j] of jobs.entries()) {
   console.log(
     `[${i}] ${j.id} | ${j.budget} | ${j.experienceLevel} | ${j.postedText} | Proposals: ${j.proposalsTier} (${j.proposalCount}) | ${j.paymentVerified ? 'Verified' : 'Unverified'} | ★${j.clientRating ?? '-'} | ${j.clientLocation} | ${j.title}`

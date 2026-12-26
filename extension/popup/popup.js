@@ -45,6 +45,9 @@ const els = {
   modeReplace: document.getElementById('modeReplace'),
   modeAutoClose: document.getElementById('modeAutoClose'),
   modeReuseTab: document.getElementById('modeReuseTab'),
+  detailModeIncognito: document.getElementById('detailModeIncognito'),
+  detailModeNormal: document.getElementById('detailModeNormal'),
+  detailModeOff: document.getElementById('detailModeOff'),
   primeTimeEnabled: document.getElementById('primeTimeEnabled'),
   primeTimeFields: document.getElementById('primeTimeFields'),
   primeTimeStart: document.getElementById('primeTimeStart'),
@@ -247,6 +250,14 @@ function populateSettingsForm(settings) {
   } else {
     els.modeReplace.checked = true;
   }
+  const detailFetchMode = settings.detailFetchMode || 'incognito';
+  if (detailFetchMode === 'normal') {
+    els.detailModeNormal.checked = true;
+  } else if (detailFetchMode === 'off') {
+    els.detailModeOff.checked = true;
+  } else {
+    els.detailModeIncognito.checked = true;
+  }
   els.primeTimeEnabled.checked = Boolean(settings.primeTimeEnabled);
   els.primeTimeFields.classList.toggle('hidden', !settings.primeTimeEnabled);
   els.primeTimeStart.value = settings.primeTimeStart || '19:00';
@@ -266,10 +277,16 @@ function populateSettingsForm(settings) {
 
 function readSettingsForm() {
   const tabMode = els.modeReuseTab.checked ? 'reuse' : els.modeAutoClose.checked ? 'autoClose' : 'replace';
+  const detailFetchMode = els.detailModeNormal.checked
+    ? 'normal'
+    : els.detailModeOff.checked
+      ? 'off'
+      : 'incognito';
   return {
     intervalMinutes: Number.parseInt(els.intervalMinutes.value, 10) || 3,
     jitterEnabled: els.jitterEnabled.checked,
     tabMode,
+    detailFetchMode,
     reuseTab: tabMode === 'reuse',
     autoCloseTab: tabMode === 'autoClose',
     primeTimeEnabled: els.primeTimeEnabled.checked,

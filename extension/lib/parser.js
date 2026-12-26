@@ -43,6 +43,8 @@
 
   function cleanMultilineText(value) {
     return String(value || '')
+      .replace(/&NoBreak;/gi, '')
+      .replace(/\u2060/g, '')
       .replace(/\r\n?/g, '\n')
       .split('\n')
       .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
@@ -380,10 +382,12 @@
     if (!docOrDrawer || typeof docOrDrawer.querySelector !== 'function') return null;
     const isDrawerSelf =
       hasClass(docOrDrawer, 'ngm-drawer-content') ||
-      docOrDrawer.getAttribute?.('data-test') === 'job-details-slider';
+      docOrDrawer.getAttribute?.('data-test') === 'job-details-slider' ||
+      hasClass(docOrDrawer, 'job-details-content') ||
+      hasClass(docOrDrawer, 'job-details');
     const drawer = isDrawerSelf
       ? docOrDrawer
-      : docOrDrawer.querySelector('.ngm-drawer-content, [data-test="job-details-slider"]');
+      : docOrDrawer.querySelector('.ngm-drawer-content, [data-test="job-details-slider"], .job-details, .job-details-content');
     if (!drawer) return null;
 
     const newWindowLink = drawer.querySelector('a[data-test="job-details-slider-new-window"]');
@@ -403,8 +407,8 @@
 
     const firstSection = drawer.querySelector('.air3-card-section');
     const titleEl =
-      firstSection?.querySelector('h4 span.text-base, h4') ||
-      drawer.querySelector('h4 span.text-base, h4');
+      firstSection?.querySelector('h4 span.text-base, h4, h1') ||
+      drawer.querySelector('h4 span.text-base, h4, h1');
     const title = cleanText(getTextWithoutPoppers(titleEl));
 
     const postedEl = drawer.querySelector('.posted-on-line');
@@ -791,6 +795,461 @@
     };
   }
 
+  const NUXT_WRAPPERS = new Set([
+    'ShallowReactive',
+    'Reactive',
+    'Ref',
+    'ShallowRef',
+    'EmptyRef',
+    'EmptyShallowRef',
+    'Set',
+    'Map'
+  ]);
+
+  function hydrateNuxtData(raw) {
+    if (!Array.isArray(raw) || raw.length === 0) return null;
+
+    function resolve(idx, depth, seen) {
+      if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= raw.length) {
+        return idx;
+      }
+      if (depth > 16 || seen.has(idx)) {
+        return null;
+      }
+      const nextSeen = new Set(seen);
+      nextSeen.add(idx);
+      const val = raw[idx];
+
+      if (Array.isArray(val)) {
+        if (val.length === 2 && typeof val[0] === 'string' && NUXT_WRAPPERS.has(val[0])) {
+          return resolve(val[1], depth + 1, nextSeen);
+        }
+        return val.map((item) => resolve(item, depth + 1, nextSeen));
+      }
+
+      if (val && typeof val === 'object') {
+        const out = {};
+        const keys = Object.keys(val);
+        for (let i = 0; i < keys.length; i += 1) {
+          const k = keys[i];
+          out[k] = resolve(val[k], depth + 1, nextSeen);
+        }
+        return out;
+      }
+
+      return val;
+    }
+
+    try {
+      return resolve(0, 0, new Set());
+    } catch {
+      return null;
+    }
+  }
+
+  function formatUtcMemberSince(isoDate) {
+    if (!isoDate) return '';
+    const d = new Date(isoDate);
+    if (Number.isNaN(d.getTime())) return '';
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return `Member since ${months[d.getUTCMonth()]} ${d.getUTCDate()}, ${d.getUTCFullYear()}`;
+  }
+
+  function formatCompactDollar(amount) {
+    const num = Number(amount);
+    if (!Number.isFinite(num) || num <= 0) return '';
+    if (num >= 1000) {
+      return `$${Math.round(num / 1000)}K`;
+    }
+    return `$${Math.round(num).toLocaleString('en-US')}`;
+  }
+
+  function extractJobDetailFromVisitorPage(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+
+    let jobId = '';
+    let url = '';
+    let title = '';
+    let postedText = '';
+    let postedAt = null;
+    let postedAtExact = false;
+    let locationScope = '';
+    let description = '';
+    let projectType = '';
+    let budget = '';
+    let experienceLevel = '';
+    let estTime = '';
+    let hoursPerWeek = '';
+    let connectsRequired = null;
+    let availableConnects = null;
+    let proposalsTier = '';
+    let proposalCount = null;
+    let interviewsCount = null;
+    let invitesSent = null;
+    let unansweredInvites = null;
+    let hiresCount = null;
+    let lastViewedByClient = '';
+    let paymentVerified = null;
+    let clientLocation = '';
+    let clientCity = '';
+    let clientLocalTime = '';
+    let clientJobsPosted = '';
+    let clientHireRate = '';
+    let clientTotalSpent = '';
+    let clientHires = '';
+    let clientAvgHourlyRate = '';
+    let clientCompanyProfile = '';
+    let clientMemberSince = '';
+    let clientReviewsText = '';
+    let clientRating = null;
+    const skills = [];
+    const seenSkills = new Set();
+    const screeningQuestions = [];
+    const preferredQualifications = [];
+
+    function pushSkill(name) {
+      const clean = cleanText(name);
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seenSkills.has(key)) {
+        seenSkills.add(key);
+        skills.push(clean);
+      }
+    }
+
+    // Source 1: __NUXT_DATA__ SSR payload
+    const nuxtScript =
+      doc.querySelector('script[id="__NUXT_DATA__"]') ||
+      (typeof doc.getElementById === 'function' ? doc.getElementById('__NUXT_DATA__') : null);
+    if (nuxtScript && nuxtScript.textContent) {
+      try {
+        const rawJson = JSON.parse(nuxtScript.textContent);
+        const hydrated = hydrateNuxtData(rawJson);
+        const jd = hydrated?.vuex?.jobDetails;
+        const job = jd?.job;
+        const buyer = jd?.buyer;
+        const sands = jd?.sands;
+
+        if (job && typeof job === 'object') {
+          if (job.uid) jobId = cleanText(job.uid);
+          url = normalizeJobUrl(job.ciphertext || jd?.seo?.url || '', jobId);
+          if (job.title) title = cleanText(job.title);
+          if (job.description) description = cleanMultilineText(job.description);
+
+          const rawPosted = job.postedOn || job.publishTime || job.createdOn;
+          if (rawPosted) {
+            const parsedMs = Date.parse(rawPosted);
+            if (Number.isFinite(parsedMs)) {
+              postedAt = parsedMs;
+              postedAtExact = true;
+            }
+          }
+
+          if (job.type === 1 && Number(job.budget?.amount) > 0) {
+            budget = `Fixed-price: $${Number(job.budget.amount).toLocaleString('en-US')}`;
+          } else if (job.type === 2) {
+            const min = job.extendedBudgetInfo?.hourlyBudgetMin;
+            const max = job.extendedBudgetInfo?.hourlyBudgetMax;
+            if (Number(min) > 0 && Number(max) > 0) {
+              budget = `Hourly: $${min}-$${max}`;
+            } else {
+              budget = 'Hourly';
+            }
+          }
+
+          if (job.contractorTier === 1) experienceLevel = 'Entry level';
+          else if (job.contractorTier === 2) experienceLevel = 'Intermediate';
+          else if (job.contractorTier === 3) experienceLevel = 'Expert';
+
+          estTime = cleanText(job.durationLabel || job.engagementDuration?.label || '');
+          hoursPerWeek = cleanText(job.workload || '');
+
+          if (Array.isArray(job.segmentationData) && job.segmentationData.length > 0) {
+            const firstSeg = job.segmentationData[0];
+            if (firstSeg?.label) projectType = cleanText(firstSeg.label);
+          }
+
+          const quals = job.qualifications;
+          if (quals && typeof quals === 'object') {
+            const locParts = [];
+            if (Array.isArray(quals.countries) && quals.countries.length > 0) {
+              locParts.push(quals.countries.join(', '));
+              preferredQualifications.push({ label: 'Location', value: quals.countries.join(', '), met: null });
+            }
+            if (Array.isArray(quals.regions) && quals.regions.length > 0) {
+              locParts.push(quals.regions.join(', '));
+              preferredQualifications.push({ label: 'Region', value: quals.regions.join(', '), met: null });
+            }
+            if (Array.isArray(quals.states) && quals.states.length > 0) {
+              locParts.push(quals.states.join(', '));
+            }
+            if (Array.isArray(quals.timezones) && quals.timezones.length > 0) {
+              preferredQualifications.push({ label: 'Timezone', value: quals.timezones.join(', '), met: null });
+            }
+            if (Number(quals.minJobSuccessScore) > 0) {
+              preferredQualifications.push({ label: 'Job Success Score', value: `At least ${quals.minJobSuccessScore}%`, met: null });
+            }
+            if (Number(quals.minOdeskHours) > 0) {
+              preferredQualifications.push({ label: 'Hours worked', value: `At least ${quals.minOdeskHours} hours`, met: null });
+            }
+            if (quals.risingTalent === true) {
+              preferredQualifications.push({ label: 'Rising Talent', value: 'Yes', met: null });
+            }
+            if (quals.shouldHavePortfolio === true) {
+              preferredQualifications.push({ label: 'Portfolio', value: 'Required', met: null });
+            }
+
+            if (locParts.length > 0) {
+              locationScope = locParts.join(', ');
+            } else if (quals.localMarket === false) {
+              locationScope = 'Worldwide';
+            }
+          }
+
+          const act = job.clientActivity;
+          if (act && typeof act === 'object') {
+            if (typeof act.totalApplicants === 'number' && !Number.isNaN(act.totalApplicants)) {
+              proposalCount = act.totalApplicants;
+            }
+            if (typeof act.totalInvitedToInterview === 'number' && !Number.isNaN(act.totalInvitedToInterview)) {
+              interviewsCount = act.totalInvitedToInterview;
+            }
+            if (typeof act.invitationsSent === 'number' && !Number.isNaN(act.invitationsSent)) {
+              invitesSent = act.invitationsSent;
+            }
+            if (typeof act.unansweredInvites === 'number' && !Number.isNaN(act.unansweredInvites)) {
+              unansweredInvites = act.unansweredInvites;
+            }
+            if (typeof act.totalHired === 'number' && !Number.isNaN(act.totalHired)) {
+              hiresCount = act.totalHired;
+            }
+          }
+        }
+
+        if (sands && typeof sands === 'object') {
+          if (Array.isArray(sands.additionalSkills)) {
+            for (const s of sands.additionalSkills) {
+              pushSkill(s?.name || s?.prefLabel || '');
+            }
+          }
+          if (Array.isArray(sands.ontologySkills)) {
+            for (const s of sands.ontologySkills) {
+              pushSkill(s?.prefLabel || s?.name || '');
+            }
+          }
+        }
+
+        if (buyer && typeof buyer === 'object') {
+          if (typeof buyer.isPaymentMethodVerified === 'boolean') {
+            paymentVerified = buyer.isPaymentMethodVerified;
+          }
+          const stats = buyer.stats;
+          if (stats && typeof stats === 'object') {
+            if (Number(stats.feedbackCount) > 0 && Number(stats.score) > 0) {
+              const scoreFixed = Number(stats.score).toFixed(1);
+              clientRating = scoreFixed;
+              clientReviewsText = `${scoreFixed} of ${stats.feedbackCount} reviews`;
+            }
+            if (Number(stats.totalCharges?.amount) > 0) {
+              clientTotalSpent = `${formatCompactDollar(stats.totalCharges.amount)} total spent`;
+            }
+            if (Number(stats.totalAssignments) > 0) {
+              const activePart = Number(stats.activeAssignmentsCount) > 0
+                ? `, ${stats.activeAssignmentsCount} active`
+                : '';
+              clientHires = `${stats.totalAssignments} hires${activePart}`;
+            }
+          }
+          if (buyer.location && typeof buyer.location === 'object') {
+            if (buyer.location.country) clientLocation = cleanText(buyer.location.country);
+            if (buyer.location.city) clientCity = cleanText(buyer.location.city);
+          }
+          if (Number(buyer.jobs?.postedCount) > 0) {
+            clientJobsPosted = `${buyer.jobs.postedCount} jobs posted`;
+          }
+          if (Number(buyer.avgHourlyJobsRate?.amount) > 0) {
+            clientAvgHourlyRate = `$${Number(buyer.avgHourlyJobsRate.amount).toFixed(2)} /hr avg hourly rate paid`;
+          }
+          if (buyer.company?.profile?.industry) {
+            clientCompanyProfile = cleanText(buyer.company.profile.industry);
+          }
+          if (buyer.company?.contractDate) {
+            clientMemberSince = formatUtcMemberSince(buyer.company.contractDate);
+          }
+        }
+
+        if (jd?.connects && typeof jd.connects === 'object') {
+          if (typeof jd.connects.requiredConnects === 'number' && !Number.isNaN(jd.connects.requiredConnects)) {
+            connectsRequired = jd.connects.requiredConnects;
+          }
+          if (typeof jd.connects.availableConnects === 'number' && !Number.isNaN(jd.connects.availableConnects)) {
+            availableConnects = jd.connects.availableConnects;
+          }
+        }
+
+        if (Array.isArray(job?.questions) && job.questions.length > 0) {
+          for (const q of job.questions) {
+            const qText = typeof q === 'string' ? cleanText(q) : cleanText(q?.question || '');
+            if (qText) screeningQuestions.push(qText);
+          }
+        }
+      } catch {
+        // Ignore invalid __NUXT_DATA__ JSON and rely on DOM fallback
+      }
+    }
+
+    // Source 2: Rendered DOM (complements human-formatted values & acts as fallback)
+    if (!title) {
+      title = cleanText(getTextWithoutPoppers(doc.querySelector('h1, h4')));
+    }
+    if (!description) {
+      const descEl = doc.querySelector('[data-test="Description"] p, [data-test="Description"]');
+      if (descEl) description = cleanMultilineText(getTextWithoutPoppers(descEl));
+    }
+
+    // Activity on this job
+    const caItems = Array.from(doc.querySelectorAll('ul.client-activity-items li.ca-item'));
+    for (const li of caItems) {
+      const label = cleanText(getTextWithoutPoppers(li.querySelector('.title')));
+      const val = cleanText(getTextWithoutPoppers(li.querySelector('.value')));
+      if (!label || !val) continue;
+      if (/^Proposals:/i.test(label) && !proposalsTier) {
+        proposalsTier = val;
+      } else if (/^Last viewed by client:/i.test(label) && !lastViewedByClient) {
+        lastViewedByClient = val;
+      } else if (/^Interviewing:/i.test(label) && interviewsCount === null) {
+        interviewsCount = parseOptionalInt(val);
+      } else if (/^Invites sent:/i.test(label) && invitesSent === null) {
+        invitesSent = parseOptionalInt(val);
+      } else if (/^Unanswered invites:/i.test(label) && unansweredInvites === null) {
+        unansweredInvites = parseOptionalInt(val);
+      } else if (/^Hired:/i.test(label) && hiresCount === null) {
+        hiresCount = parseOptionalInt(val);
+      }
+    }
+
+    // About the client
+    const aboutRoot = doc.querySelector('.cfe-about-client-v2') || doc;
+    const domDate = cleanText(getTextWithoutPoppers(aboutRoot.querySelector('[data-qa="client-contract-date"]')));
+    if (domDate) clientMemberSince = domDate;
+
+    const locEl = aboutRoot.querySelector('[data-qa="client-location"]');
+    if (locEl) {
+      const domCountry = cleanText(getTextWithoutPoppers(locEl.querySelector('strong')));
+      if (domCountry) clientLocation = domCountry;
+      const locSpans = Array.from(locEl.querySelectorAll('span'));
+      for (const span of locSpans) {
+        const stxt = cleanText(getTextWithoutPoppers(span));
+        if (!stxt) continue;
+        if (!clientLocalTime && /\b\d{1,2}:\d{2}\s*(?:AM|PM)\b/i.test(stxt)) {
+          const tm = stxt.match(/\b(\d{1,2}:\d{2}\s*(?:AM|PM))\b/i);
+          clientLocalTime = tm ? tm[1].toUpperCase() : stxt;
+        } else if (!clientCity && stxt !== clientLocation) {
+          clientCity = stxt;
+        }
+      }
+    }
+
+    // Prefer DOM formatted strings (e.g. "$18K total spent", "36 hires, 7 active", industry • size)
+    const domSpend = cleanText(getTextWithoutPoppers(aboutRoot.querySelector('[data-qa="client-spend"]')));
+    if (domSpend) clientTotalSpent = domSpend;
+
+    const domHires = cleanText(getTextWithoutPoppers(aboutRoot.querySelector('[data-qa="client-hires"]')));
+    if (domHires) clientHires = domHires;
+
+    const industryEl = aboutRoot.querySelector('[data-qa="client-company-profile-industry"]');
+    const sizeEl = aboutRoot.querySelector('[data-qa="client-company-profile-size"]');
+    if (industryEl || sizeEl) {
+      const combined = [
+        cleanText(getTextWithoutPoppers(industryEl)),
+        cleanText(getTextWithoutPoppers(sizeEl))
+      ].filter(Boolean).join(' • ');
+      if (combined) clientCompanyProfile = combined;
+    }
+
+    // DOM skills fallback (avoid similar jobs cards)
+    if (skills.length === 0) {
+      const similarTiles = Array.from(doc.querySelectorAll('[data-test="job-tile"]'));
+      const skillBadges = Array.from(doc.querySelectorAll('.skills-list .air3-badge, [data-test="token"], [data-test="ontology-skill"]'));
+      for (const el of skillBadges) {
+        if (similarTiles.some((t) => isInsideNode(el, t))) continue;
+        pushSkill(getTextWithoutPoppers(el));
+      }
+    }
+
+    const hasMeaningfulData = Boolean(
+      jobId ||
+      title ||
+      description ||
+      proposalsTier ||
+      clientMemberSince ||
+      clientTotalSpent ||
+      interviewsCount !== null
+    );
+    if (!hasMeaningfulData) return null;
+
+    return {
+      jobId,
+      url,
+      title,
+      postedText,
+      postedAt,
+      postedAtExact,
+      locationScope,
+      connectsRequired,
+      availableConnects,
+      description,
+      projectType,
+      budget,
+      experienceLevel,
+      estTime,
+      hoursPerWeek,
+      proposalsTier,
+      proposalCount,
+      interviewsCount,
+      invitesSent,
+      unansweredInvites,
+      hiresCount,
+      lastViewedByClient,
+      paymentVerified,
+      phoneVerified: null,
+      clientLocation,
+      clientCity,
+      clientLocalTime,
+      clientJobsPosted,
+      clientHireRate,
+      clientTotalSpent,
+      clientHires,
+      clientAvgHourlyRate,
+      clientCompanyProfile,
+      clientMemberSince,
+      clientReviewsText,
+      clientRating,
+      skills,
+      screeningQuestions,
+      preferredQualifications,
+      clientHistoryCount: null,
+      clientHistory: []
+    };
+  }
+
+  function extractJobDetailFromJobPage(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return null;
+
+    const visitorDetail = extractJobDetailFromVisitorPage(doc);
+    const hasLoggedInDom = Boolean(
+      doc.querySelector(
+        '[data-test="about-client-container"], [data-test="proposals-insights-v2-job-activity-upsell"], .ngm-drawer-content, .job-details-content'
+      )
+    );
+    const loggedInDetail = hasLoggedInDom ? extractJobDetailFromDrawer(doc) : null;
+
+    if (visitorDetail && loggedInDetail) {
+      return mergeJobWithDetail(visitorDetail, loggedInDetail);
+    }
+    return loggedInDetail || visitorDetail || null;
+  }
+
   function mergeJobWithDetail(feedJob, detail) {
     const base = { ...(feedJob && typeof feedJob === 'object' ? feedJob : {}) };
     if (!detail || typeof detail !== 'object') {
@@ -823,15 +1282,25 @@
         ? detailDesc
         : feedDesc;
 
+    const hasDetailProposalCount =
+      typeof detail.proposalCount === 'number' && !Number.isNaN(detail.proposalCount);
+    const hasDetailPostedAt =
+      typeof detail.postedAt === 'number' && Number.isFinite(detail.postedAt);
+    const adoptDetailPostedAt =
+      hasDetailPostedAt && (!base.postedAt || base.postedAtExact === false);
+
     return {
       ...base,
       url: pickNonEmpty(base.url, detail.url),
       postedText: pickNonEmpty(base.postedText, detail.postedText),
+      postedAt: adoptDetailPostedAt ? detail.postedAt : base.postedAt,
+      postedAtExact: adoptDetailPostedAt ? true : base.postedAtExact,
       budget: pickNonEmpty(base.budget, detail.budget),
       experienceLevel: pickNonEmpty(base.experienceLevel, detail.experienceLevel),
       estTime: pickNonEmpty(base.estTime, detail.estTime),
       hoursPerWeek: pickNonEmpty(base.hoursPerWeek, detail.hoursPerWeek),
       proposalsTier: pickNonEmpty(detail.proposalsTier, base.proposalsTier),
+      proposalCount: hasDetailProposalCount ? detail.proposalCount : (base.proposalCount ?? null),
       description,
       skills: mergedSkills,
       paymentVerified: base.paymentVerified != null ? base.paymentVerified : (detail.paymentVerified ?? null),
@@ -888,6 +1357,9 @@
   root.UpworkFeedParser = {
     extractJobsFromDocument,
     extractJobDetailFromDrawer,
+    extractJobDetailFromVisitorPage,
+    extractJobDetailFromJobPage,
+    hydrateNuxtData,
     mergeJobWithDetail,
     extractJobId,
     findJobTiles,

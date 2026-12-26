@@ -1,6 +1,41 @@
 export const UPWORK_FEED_URL = 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1';
 export const DEFAULT_MAX_SEEN = 500;
 export const UPWORK_SNOWFLAKE_EPOCH_MS = 1288834974657n;
+
+export function buildIncognitoJobDetailUrl(job) {
+  const rawUrl = String(job?.url || '').trim();
+  const rawId = String(job?.id || '').trim();
+  let cipher = '';
+
+  if (rawUrl) {
+    const match = rawUrl.match(/(~[0-9a-zA-Z]+)/);
+    if (match && match[1]) {
+      cipher = match[1];
+    }
+  }
+
+  if (!cipher && /^\d+$/.test(rawId)) {
+    cipher = `~02${rawId}`;
+  }
+
+  if (!cipher) return '';
+  return `https://www.upwork.com/jobs/${cipher}?referrer_url_path=${encodeURIComponent(`/my-feed/details/${cipher}`)}`;
+}
+
+export const buildJobDetailUrl = buildIncognitoJobDetailUrl;
+
+export function isJobDetailUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(String(url));
+    return (
+      parsed.hostname.toLowerCase() === 'www.upwork.com' &&
+      /^\/(?:jobs\/|freelance-jobs\/apply\/)/i.test(parsed.pathname)
+    );
+  } catch {
+    return false;
+  }
+}
 export const MAX_REDIRECT_RETRIES = 10;
 export const MAX_RETRY_FAILURES = MAX_REDIRECT_RETRIES;
 export const REDIRECT_RETRY_DELAYS_SECONDS = [20, 30, 50, 80, 120, 170, 230, 300, 380];
@@ -76,15 +111,25 @@ export function mergeJobWithDetail(feedJob, detail) {
       ? detailDesc
       : feedDesc;
 
+  const hasDetailProposalCount =
+    typeof detail.proposalCount === 'number' && !Number.isNaN(detail.proposalCount);
+  const hasDetailPostedAt =
+    typeof detail.postedAt === 'number' && Number.isFinite(detail.postedAt);
+  const adoptDetailPostedAt =
+    hasDetailPostedAt && (!base.postedAt || base.postedAtExact === false);
+
   return {
     ...base,
     url: pickNonEmpty(base.url, detail.url),
     postedText: pickNonEmpty(base.postedText, detail.postedText),
+    postedAt: adoptDetailPostedAt ? detail.postedAt : base.postedAt,
+    postedAtExact: adoptDetailPostedAt ? true : base.postedAtExact,
     budget: pickNonEmpty(base.budget, detail.budget),
     experienceLevel: pickNonEmpty(base.experienceLevel, detail.experienceLevel),
     estTime: pickNonEmpty(base.estTime, detail.estTime),
     hoursPerWeek: pickNonEmpty(base.hoursPerWeek, detail.hoursPerWeek),
     proposalsTier: pickNonEmpty(detail.proposalsTier, base.proposalsTier),
+    proposalCount: hasDetailProposalCount ? detail.proposalCount : (base.proposalCount ?? null),
     description,
     skills: mergedSkills,
     paymentVerified: base.paymentVerified != null ? base.paymentVerified : (detail.paymentVerified ?? null),
@@ -251,6 +296,7 @@ export const DEFAULT_SETTINGS = {
   intervalMinutes: 3,
   jitterEnabled: true,
   tabMode: 'replace',
+  detailFetchMode: 'incognito',
   autoCloseTab: false,
   reuseTab: false,
   primeTimeEnabled: false,
@@ -270,6 +316,7 @@ export const DEFAULT_SETTINGS = {
 };
 
 const VALID_TAB_MODES = new Set(['replace', 'autoClose', 'reuse']);
+const VALID_DETAIL_FETCH_MODES = new Set(['incognito', 'normal', 'off']);
 
 export function isMyFeedUrl(url) {
   if (!url) return false;
@@ -348,6 +395,9 @@ export function mergeSettings(partial) {
   merged.jitterEnabled = Boolean(merged.jitterEnabled);
   const tabMode = VALID_TAB_MODES.has(merged.tabMode) ? merged.tabMode : 'replace';
   merged.tabMode = tabMode;
+  merged.detailFetchMode = VALID_DETAIL_FETCH_MODES.has(merged.detailFetchMode)
+    ? merged.detailFetchMode
+    : DEFAULT_SETTINGS.detailFetchMode;
   merged.reuseTab = tabMode === 'reuse';
   merged.autoCloseTab = tabMode === 'autoClose';
   merged.primeTimeEnabled = Boolean(merged.primeTimeEnabled);
