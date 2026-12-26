@@ -32,7 +32,7 @@ export function createX11Controller({ display = ':1', xauthority = '/config/.XDG
     };
   }
 
-  function runCommand(binary, args, { stdinText = null, timeoutMs = stepTimeoutMs } = {}) {
+  function runCommand(binary, args, { stdinText = null, timeoutMs = stepTimeoutMs, ignoreOutput = false } = {}) {
     return new Promise((resolve, reject) => {
       let settled = false;
       let stdout = '';
@@ -43,7 +43,11 @@ export function createX11Controller({ display = ':1', xauthority = '/config/.XDG
         child = spawn(binary, args, {
           shell: false,
           env: getEnv(),
-          stdio: ['pipe', 'pipe', 'pipe']
+          stdio: [
+            stdinText !== null ? 'pipe' : 'ignore',
+            ignoreOutput ? 'ignore' : 'pipe',
+            ignoreOutput ? 'ignore' : 'pipe'
+          ]
         });
       } catch (err) {
         reject(new Error(`Failed to spawn ${binary}: ${String(err?.message || err)}`));
@@ -51,6 +55,18 @@ export function createX11Controller({ display = ':1', xauthority = '/config/.XDG
       }
 
       activeChildren.add(child);
+
+      const finish = (code) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        activeChildren.delete(child);
+        if (code === 0) {
+          resolve({ stdout, stderr, code });
+        } else {
+          reject(new Error(`${binary} exited with code ${code}: ${stderr.trim() || stdout.trim()}`));
+        }
+      };
 
       const timer = setTimeout(() => {
         if (settled) return;
@@ -71,13 +87,17 @@ export function createX11Controller({ display = ':1', xauthority = '/config/.XDG
         reject(new Error(`${binary} timed out after ${timeoutMs}ms`));
       }, timeoutMs);
 
-      child.stdout.on('data', (chunk) => {
-        stdout += chunk.toString('utf8');
-      });
+      if (child.stdout) {
+        child.stdout.on('data', (chunk) => {
+          stdout += chunk.toString('utf8');
+        });
+      }
 
-      child.stderr.on('data', (chunk) => {
-        stderr += chunk.toString('utf8');
-      });
+      if (child.stderr) {
+        child.stderr.on('data', (chunk) => {
+          stderr += chunk.toString('utf8');
+        });
+      }
 
       child.on('error', (err) => {
         if (settled) return;
@@ -87,22 +107,17 @@ export function createX11Controller({ display = ':1', xauthority = '/config/.XDG
         reject(new Error(`${binary} error: ${String(err?.message || err)}`));
       });
 
-      child.on('close', (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        activeChildren.delete(child);
-        if (code === 0) {
-          resolve({ stdout, stderr, code });
-        } else {
-          reject(new Error(`${binary} exited with code ${code}: ${stderr.trim() || stdout.trim()}`));
-        }
-      });
-
-      if (stdinText !== null) {
-        child.stdin.write(stdinText, 'utf8');
+      if (ignoreOutput) {
+        child.on('exit', (code) => finish(code));
       }
-      child.stdin.end();
+      child.on('close', (code) => finish(code));
+
+      if (child.stdin) {
+        if (stdinText !== null) {
+          child.stdin.write(stdinText, 'utf8');
+        }
+        child.stdin.end();
+      }
     });
   }
 
@@ -156,12 +171,17 @@ export function createX11Controller({ display = ':1', xauthority = '/config/.XDG
   }
 
   async function writeClipboard(text) {
-    await runCommand('xclip', ['-selection', 'clipboard', '-i'], { stdinText: String(text ?? '') });
+    await runCommand('xclip', ['-selection', 'clipboard', '-i'], {
+      stdinText: String(text ?? ''),
+      ignoreOutput: true
+    });
   }
 
   async function readClipboard() {
     try {
-      const res = await runCommand('xclip', ['-selection', 'clipboard', '-o']);
+      const res = await runCommand('xclip', ['-selection', 'clipboard', '-o'], {
+        timeoutMs: Math.max(stepTimeoutMs, 8_000)
+      });
       return res.stdout;
     } catch (err) {
       // xclip returns exit code 1 when clipboard is empty
