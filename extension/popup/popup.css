@@ -112,6 +112,7 @@ body {
 
 .status-auth_required,
 .status-challenge_detected,
+.status-paste_confirmation_required,
 .status-retrying,
 .status-redirected {
   background: var(--amber-soft);
@@ -276,6 +277,18 @@ body {
   background: var(--green-soft);
   color: var(--green-dark);
   border-bottom-color: #c6ebc0;
+}
+
+.action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 14px;
+  background: var(--amber-soft);
+  border-bottom: 1px solid #fde68a;
+  font-size: 11px;
+  color: #92400e;
 }
 
 /* Tabs */

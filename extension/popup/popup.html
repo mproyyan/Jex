@@ -43,6 +43,11 @@
 
       <div id="statusBanner" class="banner banner-info">Siap memantau Upwork My Feed.</div>
 
+      <div id="automationActionBar" class="action-bar hidden">
+        <span id="automationActionText"></span>
+        <button id="resumeAutomationBtn" class="btn btn-primary btn-xs" type="button">Lanjutkan Automation</button>
+      </div>
+
       <nav class="tabs">
         <button id="tabFeed" class="tab-btn active" type="button">
           Job Feed <span id="tabNewBadge" class="tab-badge hidden">0</span>
@@ -185,6 +190,21 @@
                 <input id="webhookUrl" type="url" placeholder="https://discord.com/api/webhooks/...">
               </label>
               <button id="testWebhookBtn" class="btn btn-tertiary btn-xs mt-auto" type="button">Test Webhook</button>
+            </div>
+          </fieldset>
+
+          <fieldset class="card-group">
+            <legend>UI Automation Service (Docker X11)</legend>
+            <label class="field">
+              <span>Service URL (localhost only)</span>
+              <input id="automationServiceUrl" type="url" placeholder="http://127.0.0.1:3210">
+            </label>
+            <div class="row-end-btn">
+              <label class="field flex-1">
+                <span>Auth Token</span>
+                <input id="automationServiceToken" type="password" placeholder="token dari AUTOMATION_TOKEN" autocomplete="off">
+              </label>
+              <button id="testAutomationBtn" class="btn btn-tertiary btn-xs mt-auto" type="button">Test Service</button>
             </div>
           </fieldset>
 

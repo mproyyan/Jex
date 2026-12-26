@@ -1,0 +1,22 @@
+services:
+  chromium:
+    build:
+      context: ./Jex
+      dockerfile: docker/Dockerfile
+    container_name: chromium
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - TZ=Asia/Jakarta
+      - CUSTOM_USER=admin
+      - PASSWORD=sigmaboy
+      - PIXELFLUX_WAYLAND=false
+      - AUTOMATION_PORT=3210
+      - AUTOMATION_TOKEN=change-me-to-a-long-random-token
+    volumes:
+      - ./config:/config
+      - ./Jex/extension:/extension:ro
+    ports:
+      - "12345:3000"
+    shm_size: "1gb"
+    restart: unless-stopped

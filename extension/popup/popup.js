@@ -11,6 +11,7 @@ const STATUS_LABELS = {
   redirect_limit: 'Dihentikan (10x Redirect)',
   auth_required: 'Perlu Login',
   challenge_detected: 'Verifikasi Keamanan',
+  paste_confirmation_required: 'Perlu Allow Pasting',
   error: 'Error'
 };
 
@@ -26,6 +27,9 @@ const els = {
   nextCheckText: document.getElementById('nextCheckText'),
   seenCountText: document.getElementById('seenCountText'),
   statusBanner: document.getElementById('statusBanner'),
+  automationActionBar: document.getElementById('automationActionBar'),
+  automationActionText: document.getElementById('automationActionText'),
+  resumeAutomationBtn: document.getElementById('resumeAutomationBtn'),
 
   tabFeed: document.getElementById('tabFeed'),
   tabSettings: document.getElementById('tabSettings'),
@@ -60,10 +64,13 @@ const els = {
   telegramLogBotToken: document.getElementById('telegramLogBotToken'),
   telegramLogChatId: document.getElementById('telegramLogChatId'),
   webhookUrl: document.getElementById('webhookUrl'),
+  automationServiceUrl: document.getElementById('automationServiceUrl'),
+  automationServiceToken: document.getElementById('automationServiceToken'),
   testSoundBtn: document.getElementById('testSoundBtn'),
   testTelegramBtn: document.getElementById('testTelegramBtn'),
   testTelegramLogBtn: document.getElementById('testTelegramLogBtn'),
   testWebhookBtn: document.getElementById('testWebhookBtn'),
+  testAutomationBtn: document.getElementById('testAutomationBtn'),
   resetSeenBtn: document.getElementById('resetSeenBtn'),
   saveSettingsBtn: document.getElementById('saveSettingsBtn'),
   settingsFeedback: document.getElementById('settingsFeedback')
@@ -121,6 +128,7 @@ function renderStatus(state) {
   if (
     status === 'auth_required' ||
     status === 'challenge_detected' ||
+    status === 'paste_confirmation_required' ||
     status === 'retrying' ||
     status === 'redirected'
   ) {
@@ -131,6 +139,15 @@ function renderStatus(state) {
     els.statusBanner.className = 'banner banner-success';
   } else {
     els.statusBanner.className = 'banner banner-info';
+  }
+
+  const pendingCount = Array.isArray(state?.pendingAutomationJobs) ? state.pendingAutomationJobs.length : 0;
+  const hasPause = pendingCount > 0 || Boolean(state?.automationPauseReason);
+  els.automationActionBar.classList.toggle('hidden', !hasPause);
+  if (hasPause) {
+    els.automationActionText.textContent = pendingCount > 0
+      ? `${pendingCount} job tertunda menunggu konfirmasi manual.`
+      : 'Automation dijeda menunggu konfirmasi manual.';
   }
 
   const unread = state?.unreadCount || 0;
@@ -259,6 +276,8 @@ function populateSettingsForm(settings) {
   els.telegramLogBotToken.value = settings.telegramLogBotToken || '';
   els.telegramLogChatId.value = settings.telegramLogChatId || '';
   els.webhookUrl.value = settings.webhookUrl || '';
+  els.automationServiceUrl.value = settings.automationServiceUrl || 'http://127.0.0.1:3210';
+  els.automationServiceToken.value = settings.automationServiceToken || '';
 }
 
 function readSettingsForm() {
@@ -282,7 +301,9 @@ function readSettingsForm() {
     telegramChatId: els.telegramChatId.value.trim(),
     telegramLogBotToken: els.telegramLogBotToken.value.trim(),
     telegramLogChatId: els.telegramLogChatId.value.trim(),
-    webhookUrl: els.webhookUrl.value.trim()
+    webhookUrl: els.webhookUrl.value.trim(),
+    automationServiceUrl: els.automationServiceUrl.value.trim(),
+    automationServiceToken: els.automationServiceToken.value.trim()
   };
 }
 
@@ -461,6 +482,32 @@ els.testWebhookBtn.addEventListener('click', async () => {
     else showFeedback(res?.error || 'Gagal mengirim ke Webhook.', true);
   } catch (err) {
     showFeedback(String(err?.message || err), true);
+  }
+});
+
+els.testAutomationBtn.addEventListener('click', async () => {
+  clearFeedback();
+  const res = await sendMessage({
+    type: 'TEST_AUTOMATION_SERVICE',
+    automationServiceUrl: els.automationServiceUrl.value.trim(),
+    automationServiceToken: els.automationServiceToken.value.trim()
+  });
+  if (res?.ok) {
+    const s = res.status || {};
+    showFeedback(`Service aktif (state: ${s.state || 'idle'}, pasting: ${s.pastingConfirmed ? 'ya' : 'belum'}).`);
+  } else {
+    showFeedback(res?.error || 'Gagal terhubung ke automation service.', true);
+  }
+});
+
+els.resumeAutomationBtn.addEventListener('click', async () => {
+  els.resumeAutomationBtn.disabled = true;
+  try {
+    const res = await sendMessage({ type: 'RESUME_AUTOMATION' });
+    if (res?.state) currentState = res.state;
+    renderAll();
+  } finally {
+    els.resumeAutomationBtn.disabled = false;
   }
 });
 

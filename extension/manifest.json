@@ -5,7 +5,6 @@
   "description": "Pantau job terbaru di Upwork My Feed dari laptop lokal saat prime time dan kirim notifikasi instan (Chrome, suara, Telegram, Discord/Webhook).",
   "permissions": [
     "alarms",
-    "debugger",
     "notifications",
     "offscreen",
     "scripting",
@@ -16,7 +15,9 @@
     "https://www.upwork.com/*",
     "https://api.telegram.org/*",
     "https://discord.com/api/webhooks/*",
-    "https://discordapp.com/api/webhooks/*"
+    "https://discordapp.com/api/webhooks/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
   ],
   "optional_host_permissions": [
     "https://*/*",

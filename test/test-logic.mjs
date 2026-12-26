@@ -188,6 +188,14 @@ const sLog = mergeSettings({ telegramLogBotToken: '  123:abc  ', telegramLogChat
 assert.equal(sLog.telegramLogBotToken, '123:abc');
 assert.equal(sLog.telegramLogChatId, '-100999');
 
+assert.equal(DEFAULT_SETTINGS.automationServiceUrl, 'http://127.0.0.1:3210');
+assert.equal(DEFAULT_SETTINGS.automationServiceToken, '');
+const sAuto = mergeSettings({ automationServiceUrl: 'http://localhost:4444/extra', automationServiceToken: '  secret  ' });
+assert.equal(sAuto.automationServiceUrl, 'http://localhost:4444');
+assert.equal(sAuto.automationServiceToken, 'secret');
+const sBadAuto = mergeSettings({ automationServiceUrl: 'https://evil.example.com:3210' });
+assert.equal(sBadAuto.automationServiceUrl, 'http://127.0.0.1:3210');
+
 // 8. isMyFeedUrl helper
 assert.equal(UPWORK_FEED_URL, 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1');
 assert.equal(isMyFeedUrl('https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1'), true);

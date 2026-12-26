@@ -133,7 +133,9 @@ export const DEFAULT_SETTINGS = {
   telegramChatId: '',
   telegramLogBotToken: '',
   telegramLogChatId: '',
-  webhookUrl: ''
+  webhookUrl: '',
+  automationServiceUrl: 'http://127.0.0.1:3210',
+  automationServiceToken: ''
 };
 
 const VALID_TAB_MODES = new Set(['replace', 'autoClose', 'reuse']);
@@ -231,7 +233,27 @@ export function mergeSettings(partial) {
   merged.telegramLogBotToken = String(merged.telegramLogBotToken || '').trim();
   merged.telegramLogChatId = String(merged.telegramLogChatId || '').trim();
   merged.webhookUrl = String(merged.webhookUrl || '').trim();
+  merged.automationServiceUrl = normalizeAutomationServiceUrl(
+    merged.automationServiceUrl,
+    DEFAULT_SETTINGS.automationServiceUrl
+  );
+  merged.automationServiceToken = String(merged.automationServiceToken || '').trim();
   return merged;
+}
+
+export function normalizeAutomationServiceUrl(value, fallback = 'http://127.0.0.1:3210') {
+  const raw = String(value || '').trim();
+  if (!raw) return fallback;
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'http:' || (host !== '127.0.0.1' && host !== 'localhost')) {
+      return fallback;
+    }
+    return parsed.origin.replace(/\/+$/, '');
+  } catch {
+    return fallback;
+  }
 }
 
 export function normalizeTimeString(value, fallback = '19:00') {

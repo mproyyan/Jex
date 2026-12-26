@@ -49,7 +49,7 @@ const DEFAULT_STATE = {
   isMonitoring: false,
   isChecking: false,
   checkingStartedAt: 0,
-  status: 'idle', // idle | monitoring | checking | outside_prime_time | retrying | retry_limit | redirected | redirect_limit | auth_required | challenge_detected | error
+  status: 'idle', // idle | monitoring | checking | outside_prime_time | retrying | retry_limit | redirected | redirect_limit | auth_required | challenge_detected | paste_confirmation_required | error
   statusMessage: 'Siap memantau Upwork My Feed.',
   lastCheckAt: null,
   nextCheckAt: null,
@@ -57,8 +57,11 @@ const DEFAULT_STATE = {
   unreadCount: 0,
   totalScrapedLastRun: 0,
   seenJobIds: {},
+  notifiedJobIds: {},
   latestJobs: [],
   newJobIds: [],
+  pendingAutomationJobs: [],
+  automationPauseReason: '',
   reusedTabId: null,
   lastFeedTabId: null,
   challengeTabIds: [],
@@ -103,6 +106,7 @@ async function updateBadge(state) {
     if (
       state.status === 'auth_required' ||
       state.status === 'challenge_detected' ||
+      state.status === 'paste_confirmation_required' ||
       state.status === 'retrying' ||
       state.status === 'redirected'
     ) {
@@ -211,6 +215,10 @@ async function closeAllOtherUpworkTabs(keepTabId, trackedTabIds = []) {
   try {
     const allTabs = await chrome.tabs.query({});
     for (const tab of allTabs) {
+      const tabUrl = String(tab.url || '').toLowerCase();
+      if (tabUrl.startsWith('devtools://') || tabUrl.startsWith('chrome-devtools://')) {
+        continue;
+      }
       if (tab.id != null && tab.id !== keepTabId && isUpworkDomainUrl(tab.url)) {
         idsToClose.add(tab.id);
       }
@@ -659,246 +667,190 @@ function hasCloudflareChallengeIndicators(title, html, cfMitigated = '') {
   );
 }
 
-async function fetchJobDetailInTab(tabId, jobUrl) {
-  const url = String(jobUrl || '').trim();
-  if (!url.startsWith('https://www.upwork.com/')) {
-    return { detail: null, error: 'URL tidak valid' };
+function getAutomationHeaders(settings) {
+  const headers = { 'Content-Type': 'application/json' };
+  const token = String(settings?.automationServiceToken || '').trim();
+  if (token) {
+    headers['X-Automation-Token'] = token;
   }
+  return headers;
+}
 
-  let currentTabUrl = '';
+async function focusFeedTabForAutomation(tabId) {
+  if (tabId == null) return;
   try {
     const tab = await chrome.tabs.get(tabId);
-    currentTabUrl = String(tab?.url || '');
-  } catch (err) {
-    console.warn('[JobDetail][CDP] Failed to read tab info', {
-      tabId,
-      targetJobUrl: url,
-      error: String(err?.message || err)
-    });
-    return { detail: null, error: 'Tab tidak ditemukan' };
-  }
-
-  console.info('[JobDetail][CDP] Starting detail fetch', {
-    tabId,
-    currentTabUrl,
-    targetJobUrl: url
-  });
-
-  const debuggee = { tabId };
-  let attached = false;
-
-  try {
-    try {
-      await chrome.debugger.attach(debuggee, '1.3');
-      attached = true;
-      console.info('[JobDetail][CDP] Debugger attached', { tabId });
-    } catch (err) {
-      const msg = String(err?.message || err);
-      console.warn('[JobDetail][CDP] Debugger attach failed', {
-        tabId,
-        currentTabUrl,
-        targetJobUrl: url,
-        error: msg
-      });
-      const alreadyAttached = /already attached|another debugger/i.test(msg);
-      return {
-        detail: null,
-        error: alreadyAttached ? 'Debugger sudah terpasang di tab' : msg.slice(0, 60)
-      };
-    }
-
-    const expression = `(async () => {
-      const targetUrl = ${JSON.stringify(url)};
-      const timeoutMs = ${JSON.stringify(DETAIL_FETCH_TIMEOUT_MS)};
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      try {
-        const response = await fetch(targetUrl, {
-          method: 'GET',
-          credentials: 'include',
-          headers: {
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-          },
-          signal: controller.signal
-        });
-        const cfMitigated = response.headers.get('cf-mitigated') || '';
-        const html = await response.text();
-        const titleMatch = html.match(/<title[^>]*>([\\s\\S]*?)<\\/title>/i);
-        const title = titleMatch ? titleMatch[1].replace(/\\s+/g, ' ').trim().slice(0, 120) : '';
-        return {
-          ok: response.ok,
-          status: response.status,
-          url: response.url || targetUrl,
-          cfMitigated,
-          title,
-          html,
-          error: response.ok ? '' : ('HTTP ' + response.status)
-        };
-      } catch (err) {
-        return {
-          ok: false,
-          status: 0,
-          url: targetUrl,
-          cfMitigated: '',
-          title: '',
-          html: '',
-          error: String(err && err.message ? err.message : err)
-        };
-      } finally {
-        clearTimeout(timer);
-      }
-    })()`;
-
-    let evalResult;
-    try {
-      evalResult = await chrome.debugger.sendCommand(
-        debuggee,
-        'Runtime.evaluate',
-        {
-          expression,
-          awaitPromise: true,
-          returnByValue: true,
-          userGesture: true
-        }
-      );
-    } catch (err) {
-      const msg = String(err?.message || err);
-      console.warn('[JobDetail][CDP] Runtime.evaluate failed', {
-        tabId,
-        targetJobUrl: url,
-        error: msg
-      });
-      return { detail: null, error: msg.slice(0, 60) };
-    }
-
-    if (evalResult?.exceptionDetails) {
-      const exDesc =
-        evalResult.exceptionDetails.exception?.description ||
-        evalResult.exceptionDetails.text ||
-        'Runtime.evaluate exception';
-      console.warn('[JobDetail][CDP] Runtime.evaluate exception', {
-        tabId,
-        targetJobUrl: url,
-        error: exDesc
-      });
-      return { detail: null, error: String(exDesc).slice(0, 60) };
-    }
-
-    const payload = evalResult?.result?.value;
-    if (!payload || typeof payload !== 'object') {
-      console.warn('[JobDetail][CDP] Missing evaluation result', {
-        tabId,
-        targetJobUrl: url,
-        resultType: evalResult?.result?.type || 'unknown'
-      });
-      return { detail: null, error: 'Hasil evaluasi kosong' };
-    }
-
-    const htmlLength = typeof payload.html === 'string' ? payload.html.length : 0;
-    console.info('[JobDetail][CDP] Fetch response', {
-      tabId,
-      currentTabUrl,
-      targetJobUrl: url,
-      ok: payload.ok,
-      status: payload.status,
-      responseUrl: payload.url,
-      cfMitigated: payload.cfMitigated,
-      title: payload.title,
-      htmlLength,
-      fetchError: payload.error || ''
-    });
-
-    const isCloudflare = hasCloudflareChallengeIndicators(
-      payload.title,
-      payload.html,
-      payload.cfMitigated
-    );
-
-    if (!payload.ok) {
-      if (isCloudflare) {
-        const error = payload.status ? `Cloudflare challenge (HTTP ${payload.status})` : 'Cloudflare challenge';
-        console.warn('[JobDetail][CDP] Blocked by Cloudflare challenge', {
-          tabId,
-          status: payload.status,
-          cfMitigated: payload.cfMitigated,
-          title: payload.title
-        });
-        return { detail: null, error };
-      }
-      const error = payload.status
-        ? `HTTP ${payload.status}`
-        : String(payload.error || 'fetch gagal').slice(0, 60);
-      return { detail: null, error };
-    }
-
-    if (!payload.html) {
-      console.warn('[JobDetail][CDP] Empty HTML body', { tabId, targetJobUrl: url, status: payload.status });
-      return { detail: null, error: 'HTML kosong' };
-    }
-
-    if (isCloudflare) {
-      console.warn('[JobDetail][CDP] Challenge page returned with HTTP 200', {
-        tabId,
-        status: payload.status,
-        cfMitigated: payload.cfMitigated,
-        title: payload.title
-      });
-      return { detail: null, error: 'Cloudflare challenge' };
-    }
-
-    const detail = extractJobDetailFromHtml(payload.html);
-    if (!detail) {
-      console.warn('[JobDetail][CDP] Parsing failed (__NUXT_DATA__ not found)', {
-        tabId,
-        targetJobUrl: url,
-        title: payload.title,
-        htmlLength
-      });
-      return { detail: null, error: '__NUXT_DATA__ tidak ditemukan' };
-    }
-
-    console.info('[JobDetail][CDP] Parsing succeeded', {
-      tabId,
-      targetJobUrl: url,
-      requiredConnects: detail.requiredConnects,
-      totalApplicants: detail.activity?.totalApplicants ?? null,
-      city: detail.client?.city || null,
-      country: detail.client?.country || null
-    });
-    return { detail, error: '' };
-  } catch (err) {
-    const msg = String(err?.message || 'gagal fetch');
-    console.warn('[JobDetail][CDP] Unexpected error', {
-      tabId,
-      targetJobUrl: url,
-      error: msg
-    });
-    return { detail: null, error: msg.slice(0, 60) };
-  } finally {
-    if (attached) {
-      try {
-        await chrome.debugger.detach(debuggee);
-        console.info('[JobDetail][CDP] Debugger detached', { tabId });
-      } catch (err) {
-        console.warn('[JobDetail][CDP] Debugger detach failed', {
-          tabId,
-          error: String(err?.message || err)
-        });
+    if (tab?.id != null) {
+      await chrome.tabs.update(tab.id, { active: true });
+      if (tab.windowId != null) {
+        await chrome.windows.update(tab.windowId, { focused: true }).catch(() => { });
       }
     }
+  } catch {
+    // Best-effort focus; automation service also focuses via wmctrl/xdotool
   }
 }
 
-async function enrichNewJobsWithDetails(tabId, jobs) {
-  if (!Array.isArray(jobs) || jobs.length === 0 || tabId == null) {
-    return jobs;
+async function callAutomationService(path, { method = 'GET', body = null, settings, timeoutMs = 35_000 } = {}) {
+  const baseUrl = String(settings?.automationServiceUrl || 'http://127.0.0.1:3210').replace(/\/+$/, '');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${baseUrl}${path}`, {
+      method,
+      headers: getAutomationHeaders(settings),
+      body: body != null ? JSON.stringify(body) : undefined,
+      signal: controller.signal
+    });
+    const json = await response.json().catch(() => null);
+    return { ok: response.ok, status: response.status, data: json };
+  } catch (err) {
+    const isAbort = err?.name === 'AbortError';
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      error: isAbort ? 'Timeout menghubungi automation service' : String(err?.message || err).slice(0, 80)
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseAutomationDetailPayload(payload, jobUrl) {
+  if (!payload) {
+    return { detail: null, status: 'error', error: 'Automation service tidak merespons' };
   }
 
-  const enriched = [];
+  if (payload.status === 'awaiting_paste_confirmation') {
+    return {
+      detail: null,
+      status: 'awaiting_paste_confirmation',
+      error: payload.error || "DevTools Console memerlukan konfirmasi manual ('allow pasting')."
+    };
+  }
+
+  if (payload.status === 'cloudflare_challenge') {
+    return {
+      detail: null,
+      status: 'cloudflare_challenge',
+      error: payload.error || 'Cloudflare challenge'
+    };
+  }
+
+  if (!payload.ok || !payload.html) {
+    return {
+      detail: null,
+      status: payload.status || 'error',
+      error: String(payload.error || (payload.httpStatus ? `HTTP ${payload.httpStatus}` : 'detail tidak tersedia')).slice(0, 80)
+    };
+  }
+
+  if (hasCloudflareChallengeIndicators(payload.title, payload.html, payload.cfMitigated)) {
+    return {
+      detail: null,
+      status: 'cloudflare_challenge',
+      error: payload.httpStatus ? `Cloudflare challenge (HTTP ${payload.httpStatus})` : 'Cloudflare challenge'
+    };
+  }
+
+  const detail = extractJobDetailFromHtml(payload.html);
+  if (!detail) {
+    console.warn('[JobDetail][UI] Parsing failed (__NUXT_DATA__ not found)', {
+      targetJobUrl: jobUrl,
+      title: payload.title || '',
+      htmlLength: payload.html.length
+    });
+    return { detail: null, status: 'parse_error', error: '__NUXT_DATA__ tidak ditemukan' };
+  }
+
+  console.info('[JobDetail][UI] Parsing succeeded', {
+    targetJobUrl: jobUrl,
+    requiredConnects: detail.requiredConnects,
+    totalApplicants: detail.activity?.totalApplicants ?? null,
+    city: detail.client?.city || null,
+    country: detail.client?.country || null
+  });
+  return { detail, status: 'ok', error: '' };
+}
+
+async function fetchJobDetailInTab(tabId, jobUrl, settings = null, jobMeta = {}) {
+  const url = String(jobUrl || '').trim();
+  if (!url.startsWith('https://www.upwork.com/')) {
+    return { detail: null, status: 'invalid_url', error: 'URL tidak valid' };
+  }
+
+  const cfg = settings || await getSettings();
+  await focusFeedTabForAutomation(tabId);
+
+  console.info('[JobDetail][UI] Requesting visible Console automation', {
+    tabId,
+    jobId: jobMeta.id || '',
+    targetJobUrl: url,
+    serviceUrl: cfg.automationServiceUrl
+  });
+
+  const res = await callAutomationService('/fetch-job', {
+    method: 'POST',
+    settings: cfg,
+    body: {
+      url,
+      jobId: jobMeta.id || '',
+      title: jobMeta.title || ''
+    },
+    timeoutMs: 35_000
+  });
+
+  if (res.status === 0) {
+    console.warn('[JobDetail][UI] Automation service unreachable', {
+      targetJobUrl: url,
+      error: res.error
+    });
+    return { detail: null, status: 'service_unreachable', error: res.error || 'Automation service tidak aktif' };
+  }
+
+  if (res.status === 401) {
+    return { detail: null, status: 'unauthorized', error: 'Token automation service salah' };
+  }
+
+  return parseAutomationDetailPayload(res.data, url);
+}
+
+async function dispatchUniqueAlerts(jobs, settings) {
+  if (!Array.isArray(jobs) || jobs.length === 0) return null;
+  const curState = await getState();
+  const notifiedMap = { ...(curState.notifiedJobIds && typeof curState.notifiedJobIds === 'object' ? curState.notifiedJobIds : {}) };
+  const unsent = jobs.filter((job) => job?.id && !(job.id in notifiedMap));
+  if (unsent.length === 0) {
+    return { skippedDuplicate: true };
+  }
+
+  const nowTs = Date.now();
+  const results = await dispatchAlerts(unsent, settings);
+  for (const job of unsent) {
+    notifiedMap[job.id] = nowTs;
+  }
+  await updateState({
+    notifiedJobIds: pruneSeenMap(notifiedMap, DEFAULT_MAX_SEEN)
+  });
+  return results;
+}
+
+async function enrichNewJobsWithDetails(tabId, jobs, settings = null) {
+  if (!Array.isArray(jobs) || jobs.length === 0) {
+    return { readyJobs: [], pausedJobs: [], pauseStatus: null, pauseReason: '' };
+  }
+
+  const cfg = settings || await getSettings();
+  const readyJobs = [];
+  const pausedJobs = [];
+  let pauseStatus = null;
+  let pauseReason = '';
+
   for (let i = 0; i < jobs.length; i += 1) {
     const job = jobs[i];
     if (i >= MAX_DETAIL_FETCHES_PER_CHECK) {
-      enriched.push({
+      readyJobs.push({
         ...job,
         detailStatus: 'fallback',
         detailError: `batas maks ${MAX_DETAIL_FETCHES_PER_CHECK} detail/cek`
@@ -912,22 +864,28 @@ async function enrichNewJobsWithDetails(tabId, jobs) {
     }
 
     try {
-      const { detail, error } = await fetchJobDetailInTab(tabId, job.url);
+      const { detail, status, error } = await fetchJobDetailInTab(tabId, job.url, cfg, job);
+      if (status === 'awaiting_paste_confirmation' || status === 'cloudflare_challenge') {
+        pauseStatus = status;
+        pauseReason = error;
+        pausedJobs.push(...jobs.slice(i));
+        break;
+      }
       if (detail) {
-        enriched.push({
+        readyJobs.push({
           ...mergeJobWithDetail(job, detail),
           detailStatus: 'detail',
           detailError: ''
         });
       } else {
-        enriched.push({
+        readyJobs.push({
           ...job,
           detailStatus: 'fallback',
           detailError: error || 'detail tidak tersedia'
         });
       }
     } catch (err) {
-      enriched.push({
+      readyJobs.push({
         ...job,
         detailStatus: 'fallback',
         detailError: String(err?.message || 'detail tidak tersedia').slice(0, 60)
@@ -935,7 +893,136 @@ async function enrichNewJobsWithDetails(tabId, jobs) {
     }
   }
 
-  return enriched;
+  return { readyJobs, pausedJobs, pauseStatus, pauseReason };
+}
+
+async function notifyAutomationPaused(pauseStatus, pauseReason, pendingCount, settings) {
+  const isPaste = pauseStatus === 'awaiting_paste_confirmation';
+  const title = isPaste
+    ? '⏸ Perlu Konfirmasi Manual: Allow Pasting'
+    : '⚠️ Automation Dijeda: Cloudflare Challenge';
+  const actionHint = isPaste
+    ? "Buka DevTools Console pada tab Upwork My Feed, ketik 'allow pasting' lalu tekan Enter. Setelah itu klik 'Lanjutkan Automation' di popup ekstensi."
+    : "Selesaikan verifikasi Cloudflare secara manual di browser Chromium. Setelah selesai, klik 'Lanjutkan Automation' di popup ekstensi.";
+
+  if (settings.telegramLogBotToken && settings.telegramLogChatId) {
+    await sendTelegramSystemNotice(
+      title,
+      [
+        `Alasan: ${pauseReason}`,
+        `Job tertunda: ${pendingCount}`,
+        `Tindakan: ${actionHint}`,
+        `Waktu: ${formatTimeHMS(Date.now())}`
+      ],
+      settings.telegramLogBotToken,
+      settings.telegramLogChatId,
+      UPWORK_FEED_URL
+    ).catch(() => { });
+  }
+  if (settings.notifyDesktop) {
+    await showSystemDesktopNotification(title, actionHint, UPWORK_FEED_URL).catch(() => { });
+  }
+}
+
+async function resumeAutomation() {
+  const settings = await getSettings();
+  const state = await getState();
+  const pendingJobs = Array.isArray(state.pendingAutomationJobs) ? state.pendingAutomationJobs : [];
+  const activeTabId = state.lastFeedTabId ?? state.reusedTabId ?? null;
+
+  await focusFeedTabForAutomation(activeTabId);
+
+  const resumeRes = await callAutomationService('/resume', {
+    method: 'POST',
+    settings,
+    body: { confirmPasting: true },
+    timeoutMs: 35_000
+  });
+
+  if (resumeRes.status === 0) {
+    return { ok: false, error: resumeRes.error || 'Automation service tidak dapat dihubungi.' };
+  }
+  if (resumeRes.status === 401) {
+    return { ok: false, error: 'Token automation service salah.' };
+  }
+
+  if (pendingJobs.length === 0) {
+    await updateState({
+      automationPauseReason: '',
+      status: state.isMonitoring ? 'monitoring' : 'idle',
+      statusMessage: 'Automation dilanjutkan (tidak ada job tertunda).'
+    });
+    return { ok: true, resumedCount: 0, remainingCount: 0 };
+  }
+
+  const firstJob = pendingJobs[0];
+  const remaining = pendingJobs.slice(1);
+  const readyJobs = [];
+  let newPauseStatus = null;
+  let newPauseReason = '';
+  let stillPending = [];
+
+  const firstParsed = parseAutomationDetailPayload(resumeRes.data, firstJob.url);
+  if (firstParsed.status === 'awaiting_paste_confirmation' || firstParsed.status === 'cloudflare_challenge') {
+    newPauseStatus = firstParsed.status;
+    newPauseReason = firstParsed.error;
+    stillPending = pendingJobs;
+  } else {
+    if (firstParsed.detail) {
+      readyJobs.push({
+        ...mergeJobWithDetail(firstJob, firstParsed.detail),
+        detailStatus: 'detail',
+        detailError: ''
+      });
+    } else {
+      readyJobs.push({
+        ...firstJob,
+        detailStatus: 'fallback',
+        detailError: firstParsed.error || 'detail tidak tersedia'
+      });
+    }
+
+    if (remaining.length > 0) {
+      const rest = await enrichNewJobsWithDetails(activeTabId, remaining, settings);
+      readyJobs.push(...rest.readyJobs);
+      if (rest.pauseStatus) {
+        newPauseStatus = rest.pauseStatus;
+        newPauseReason = rest.pauseReason;
+        stillPending = rest.pausedJobs;
+      }
+    }
+  }
+
+  if (readyJobs.length > 0) {
+    await dispatchUniqueAlerts(readyJobs, settings);
+  }
+
+  if (newPauseStatus) {
+    const nextStatus = newPauseStatus === 'awaiting_paste_confirmation' ? 'paste_confirmation_required' : 'challenge_detected';
+    await updateState({
+      pendingAutomationJobs: stillPending,
+      automationPauseReason: newPauseReason,
+      status: nextStatus,
+      statusMessage: newPauseReason
+    });
+    await notifyAutomationPaused(newPauseStatus, newPauseReason, stillPending.length, settings);
+    return {
+      ok: false,
+      status: newPauseStatus,
+      error: newPauseReason,
+      resumedCount: readyJobs.length,
+      remainingCount: stillPending.length
+    };
+  }
+
+  const latest = await getState();
+  await updateState({
+    pendingAutomationJobs: [],
+    automationPauseReason: '',
+    status: latest.isMonitoring ? 'monitoring' : 'idle',
+    statusMessage: `Automation selesai (${readyJobs.length} job diproses).`
+  });
+  return { ok: true, resumedCount: readyJobs.length, remainingCount: 0 };
 }
 
 async function completeSuccessfulCheck({
@@ -993,16 +1080,31 @@ async function completeSuccessfulCheck({
   ].slice(0, MAX_STORED_LATEST_JOBS);
 
   let alertResults = null;
+  let automationPause = null;
   if (filteredNewJobs.length > 0) {
-    const jobsToAlert = openedTabId != null
-      ? await enrichNewJobsWithDetails(openedTabId, filteredNewJobs).catch(() => filteredNewJobs)
-      : filteredNewJobs;
-    alertResults = await dispatchAlerts(jobsToAlert, settings);
+    const enrichment = await enrichNewJobsWithDetails(openedTabId, filteredNewJobs, settings).catch(() => ({
+      readyJobs: filteredNewJobs,
+      pausedJobs: [],
+      pauseStatus: null,
+      pauseReason: ''
+    }));
+    if (enrichment.readyJobs.length > 0) {
+      alertResults = await dispatchUniqueAlerts(enrichment.readyJobs, settings);
+    }
+    if (enrichment.pauseStatus && enrichment.pausedJobs.length > 0) {
+      automationPause = {
+        status: enrichment.pauseStatus,
+        reason: enrichment.pauseReason,
+        pausedJobs: enrichment.pausedJobs
+      };
+    }
   }
 
   const nextUnread = wasBaseline ? 0 : (currentState.unreadCount || 0) + filteredNewJobs.length;
   let statusMessage;
-  if (wasBaseline) {
+  if (automationPause) {
+    statusMessage = automationPause.reason;
+  } else if (wasBaseline) {
     statusMessage = `Baseline disimpan (${scrapedJobs.length} job). Notifikasi aktif mulai pengecekan berikutnya.`;
   } else if (filteredNewJobs.length > 0) {
     statusMessage = `Ditemukan ${filteredNewJobs.length} job baru yang cocok!`;
@@ -1010,6 +1112,15 @@ async function completeSuccessfulCheck({
     statusMessage = `${rawNewJobs.length} job baru terlewati oleh filter.`;
   } else {
     statusMessage = `Tidak ada job baru (${scrapedJobs.length} job diperiksa).`;
+  }
+
+  if (automationPause) {
+    await notifyAutomationPaused(
+      automationPause.status,
+      automationPause.reason,
+      automationPause.pausedJobs.length,
+      settings
+    );
   }
 
   if (hadPreviousFailures && settings.telegramLogBotToken && settings.telegramLogChatId) {
@@ -1030,12 +1141,15 @@ async function completeSuccessfulCheck({
   }
 
   await chrome.alarms.clear(ALARM_NAME);
+  const nextStatus = automationPause
+    ? (automationPause.status === 'awaiting_paste_confirmation' ? 'paste_confirmation_required' : 'challenge_detected')
+    : (shouldMonitor ? 'monitoring' : 'idle');
   await updateState({
     isChecking: false,
     checkingStartedAt: 0,
     isMonitoring: shouldMonitor,
     lastCheckAt: Date.now(),
-    status: shouldMonitor ? 'monitoring' : 'idle',
+    status: nextStatus,
     statusMessage,
     lastNewCount: filteredNewJobs.length,
     unreadCount: nextUnread,
@@ -1043,6 +1157,8 @@ async function completeSuccessfulCheck({
     seenJobIds: prunedSeen,
     latestJobs: updatedLatest,
     newJobIds: mergedNewIds,
+    pendingAutomationJobs: automationPause ? automationPause.pausedJobs : currentState.pendingAutomationJobs,
+    automationPauseReason: automationPause ? automationPause.reason : currentState.automationPauseReason,
     consecutiveFailures: 0,
     consecutiveRedirects: 0,
     lastRedirectUrl: '',
@@ -1440,6 +1556,40 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
       case 'TEST_SOUND': {
         return await playAlertSound();
+      }
+
+      case 'TEST_AUTOMATION_SERVICE': {
+        const cur = await getSettings();
+        const cfg = mergeSettings({
+          ...cur,
+          automationServiceUrl: message.automationServiceUrl ?? cur.automationServiceUrl,
+          automationServiceToken: message.automationServiceToken ?? cur.automationServiceToken
+        });
+        const res = await callAutomationService('/status', {
+          method: 'GET',
+          settings: cfg,
+          timeoutMs: 8_000
+        });
+        if (res.status === 0) {
+          return { ok: false, error: res.error || 'Automation service tidak dapat dihubungi.' };
+        }
+        if (res.status === 401) {
+          return { ok: false, error: 'Token automation service ditolak (401).' };
+        }
+        if (!res.ok) {
+          return { ok: false, error: `HTTP ${res.status}` };
+        }
+        return { ok: true, status: res.data };
+      }
+
+      case 'RESUME_AUTOMATION': {
+        const result = await resumeAutomation();
+        const [state, settings] = await Promise.all([getState(), getSettings()]);
+        return {
+          ...result,
+          state: { ...state, seenCount: Object.keys(state.seenJobIds || {}).length },
+          settings
+        };
       }
 
       case 'TEST_TELEGRAM': {
