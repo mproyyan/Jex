@@ -24,7 +24,8 @@ const trickyUrl = 'https://www.upwork.com/jobs/~02123?x="test"&y=1';
 const script = buildConsoleFetchScript(trickyUrl, 'req-1');
 assert.ok(script.includes(`const url = ${JSON.stringify(trickyUrl)};`));
 assert.ok(script.includes('credentials: "include"'));
-assert.ok(script.includes('copy(JSON.stringify({'));
+assert.ok(script.includes('_copy(JSON.stringify({'));
+assert.ok(script.endsWith('})(copy);'));
 
 const probe = buildPasteProbeScript('TOKEN_123');
 assert.equal(probe, 'copy("TOKEN_123");');

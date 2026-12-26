@@ -23,41 +23,39 @@ export function buildConsoleFetchScript(jobUrl, reqId) {
   const safeUrl = JSON.stringify(jobUrl.trim());
   const safeReqId = JSON.stringify(String(reqId || ''));
 
-  return `(() => {
+  return `(async (_copy) => {
   const url = ${safeUrl};
   const reqId = ${safeReqId};
-  (async () => {
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        credentials: "include",
-        headers: {
-          Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-        }
-      });
-      const cfMitigated = response.headers.get("cf-mitigated") || "";
-      const html = await response.text();
-      copy(JSON.stringify({
-        reqId,
-        ok: response.ok,
-        status: response.status,
-        url: response.url || url,
-        cfMitigated,
-        html
-      }));
-    } catch (error) {
-      copy(JSON.stringify({
-        reqId,
-        ok: false,
-        status: 0,
-        url,
-        cfMitigated: "",
-        html: "",
-        error: String(error)
-      }));
-    }
-  })();
-})();`;
+  try {
+    const response = await fetch(url, {
+      method: "GET",
+      credentials: "include",
+      headers: {
+        Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+      }
+    });
+    const cfMitigated = response.headers.get("cf-mitigated") || "";
+    const html = await response.text();
+    _copy(JSON.stringify({
+      reqId,
+      ok: response.ok,
+      status: response.status,
+      url: response.url || url,
+      cfMitigated,
+      html
+    }));
+  } catch (error) {
+    _copy(JSON.stringify({
+      reqId,
+      ok: false,
+      status: 0,
+      url,
+      cfMitigated: "",
+      html: "",
+      error: String(error)
+    }));
+  }
+})(copy);`;
 }
 
 export function buildPasteProbeScript(probeToken) {
