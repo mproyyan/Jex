@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { formatTimeHMS } from '../extension/lib/logic.js';
-import { formatTelegramJobMessage, formatTelegramSystemNotice } from '../extension/lib/notifier.js';
+import {
+  MAX_TELEGRAM_MESSAGE_LEN,
+  formatTelegramJobMessage,
+  formatTelegramSystemNotice,
+  getTelegramRenderedLength
+} from '../extension/lib/notifier.js';
 
 const longDesc = 'Build a resilient API & UI <system> for our team. '.repeat(20);
 const postedTs = new Date(2026, 11, 22, 21, 41, 17).getTime();
@@ -48,10 +53,18 @@ assert.ok(text.includes('<code>Redis</code>'));
 assert.ok(!text.includes('<code>AWS</code>'));
 assert.ok(text.includes('<i>(+2)</i>'));
 
-// Expandable blockquote + HTML escaping + truncation
+// Expandable blockquote + HTML escaping + full description when within Telegram limit
 assert.ok(text.includes('<blockquote expandable>'));
 assert.ok(text.includes('&lt;system&gt;'));
-assert.ok(text.includes('…</blockquote>'));
+assert.ok(!text.includes('…</blockquote>'));
+const escapedLongDesc = longDesc
+  .trim()
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;');
+assert.ok(text.includes(`<blockquote expandable>${escapedLongDesc}</blockquote>`));
+assert.ok(getTelegramRenderedLength(text) <= MAX_TELEGRAM_MESSAGE_LEN);
 
 // Inline button URL
 assert.deepEqual(reply_markup, {
@@ -173,5 +186,58 @@ const metQualMsg = formatTelegramJobMessage({
   preferredQualifications: [{ label: 'Job Success Score', value: 'At least 90%', met: true }]
 });
 assert.ok(metQualMsg.text.includes('✅ <b>Kualifikasi:</b> ✅ Job Success Score: At least 90%'));
+
+// Single-pass HTML entity decoding in getTelegramRenderedLength
+assert.equal(getTelegramRenderedLength('<b>&amp;lt;tag&amp;gt;</b>'), '&lt;tag&gt;'.length);
+
+// Very long description on a basic job is truncated to fit 4,096 rendered chars (> 3,000 preserved)
+const veryLongDesc = 'Detailed project requirement and deliverable specification. '.repeat(90);
+const basicLongMsg = formatTelegramJobMessage({
+  title: 'Long Description Job',
+  description: veryLongDesc
+});
+assert.ok(basicLongMsg.text.includes('…</blockquote>'));
+assert.ok(getTelegramRenderedLength(basicLongMsg.text) <= MAX_TELEGRAM_MESSAGE_LEN);
+const basicDescMatch = basicLongMsg.text.match(/<blockquote expandable>([\s\S]*?)<\/blockquote>/);
+assert.ok(basicDescMatch && getTelegramRenderedLength(basicDescMatch[1]) > 3000);
+
+// Very long description on a heavily enriched job preserves screening questions & client history
+const enrichedLongMsg = formatTelegramJobMessage({
+  ...enrichedJob,
+  description: veryLongDesc
+});
+assert.ok(enrichedLongMsg.text.includes('…</blockquote>'));
+assert.ok(enrichedLongMsg.text.includes('❓ <b>Pertanyaan (2):</b>'));
+assert.ok(enrichedLongMsg.text.includes('📜 <b>Riwayat Client (3):</b>'));
+assert.ok(getTelegramRenderedLength(enrichedLongMsg.text) <= MAX_TELEGRAM_MESSAGE_LEN);
+assert.ok(
+  enrichedLongMsg.text.indexOf('📝 <b>Deskripsi:</b>') <
+  enrichedLongMsg.text.indexOf('❓ <b>Pertanyaan (2):</b>')
+);
+assert.ok(
+  enrichedLongMsg.text.indexOf('❓ <b>Pertanyaan (2):</b>') <
+  enrichedLongMsg.text.indexOf('📜 <b>Riwayat Client (3):</b>')
+);
+
+// HTML special chars & emojis near truncation boundary stay within limit and don't split surrogate pairs
+const htmlAndEmojiDesc = `${'<a&b"c>'.repeat(500)}🚀${'x'.repeat(2000)}`;
+const basePrefixMsg = formatTelegramJobMessage({ title: 'Boundary Test' });
+const emojiAtBoundary = formatTelegramJobMessage({
+  title: 'Boundary Test',
+  description: htmlAndEmojiDesc
+});
+assert.ok(getTelegramRenderedLength(emojiAtBoundary.text) <= MAX_TELEGRAM_MESSAGE_LEN);
+assert.ok(emojiAtBoundary.text.includes('…</blockquote>'));
+assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emojiAtBoundary.text));
+
+// Put an emoji strictly across the exact cut point to verify surrogate pair protection
+const emptyDescMsg = formatTelegramJobMessage({ title: 'Emoji Cut Test', description: 'a' });
+const skeletonLen = getTelegramRenderedLength(emptyDescMsg.text) - 1;
+const exactBudget = MAX_TELEGRAM_MESSAGE_LEN - skeletonLen;
+const exactEmojiDesc = `${'A'.repeat(exactBudget - 2)}🚀${'B'.repeat(50)}`;
+const exactEmojiMsg = formatTelegramJobMessage({ title: 'Emoji Cut Test', description: exactEmojiDesc });
+assert.ok(getTelegramRenderedLength(exactEmojiMsg.text) <= MAX_TELEGRAM_MESSAGE_LEN);
+assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(exactEmojiMsg.text));
+assert.ok(exactEmojiMsg.text.includes('…</blockquote>'));
 
 console.log('ALL notifier tests passed!');

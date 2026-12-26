@@ -146,30 +146,50 @@ export async function playAlertSound() {
 }
 
 const MAX_TELEGRAM_SINGLE_MSGS = 5;
-const MAX_TELEGRAM_DESC_LEN = 500;
+export const MAX_TELEGRAM_MESSAGE_LEN = 4096;
 const MAX_TELEGRAM_SKILLS = 8;
 
 function waitMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export function getTelegramRenderedLength(html) {
+  return String(html || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(lt|gt|quot|amp);/g, (_match, entity) => {
+      if (entity === 'lt') return '<';
+      if (entity === 'gt') return '>';
+      if (entity === 'quot') return '"';
+      return '&';
+    })
+    .length;
+}
+
 function truncateText(text, maxLen) {
   const clean = String(text || '').trim();
-  if (clean.length <= maxLen) return clean;
-  return `${clean.slice(0, maxLen).trimEnd()}…`;
+  const limit = Math.floor(Number(maxLen) || 0);
+  if (limit <= 0) return '';
+  if (clean.length <= limit) return clean;
+  if (limit === 1) return '…';
+  let cut = limit - 1;
+  const lastCode = clean.charCodeAt(cut - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    cut -= 1;
+  }
+  return `${clean.slice(0, cut).trimEnd()}…`;
 }
 
 export function formatTelegramJobMessage(job) {
   const safeJob = job || {};
-  const lines = [];
+  const prefixLines = [];
 
-  lines.push(
+  prefixLines.push(
     safeJob.isHiringNow
       ? '🔥 <b>HIRING NOW</b> • 🆕 <b>Job Baru Upwork</b>'
       : '🆕 <b>Job Baru Upwork</b>'
   );
-  lines.push('');
-  lines.push(`<b>${escapeHtml(safeJob.title || 'Untitled Job')}</b>`);
+  prefixLines.push('');
+  prefixLines.push(`<b>${escapeHtml(safeJob.title || 'Untitled Job')}</b>`);
 
   const details = [];
   if (safeJob.budget) {
@@ -256,8 +276,8 @@ export function formatTelegramJobMessage(job) {
   }
 
   if (details.length > 0) {
-    lines.push('');
-    lines.push(...details);
+    prefixLines.push('');
+    prefixLines.push(...details);
   }
 
   const clientAndSkills = [];
@@ -314,16 +334,11 @@ export function formatTelegramJobMessage(job) {
   }
 
   if (clientAndSkills.length > 0) {
-    lines.push('');
-    lines.push(...clientAndSkills);
+    prefixLines.push('');
+    prefixLines.push(...clientAndSkills);
   }
 
-  const desc = String(safeJob.description || '').trim();
-  if (desc) {
-    const snippet = truncateText(desc, MAX_TELEGRAM_DESC_LEN);
-    lines.push('');
-    lines.push(`📝 <b>Deskripsi:</b>\n<blockquote expandable>${escapeHtml(snippet)}</blockquote>`);
-  }
+  const suffixLines = [];
 
   if (Array.isArray(safeJob.screeningQuestions) && safeJob.screeningQuestions.length > 0) {
     const maxQuestions = 8;
@@ -334,8 +349,8 @@ export function formatTelegramJobMessage(job) {
       shownQs.push(`...(+${safeJob.screeningQuestions.length - maxQuestions} pertanyaan lainnya)`);
     }
     const questionsText = truncateText(shownQs.join('\n'), 900);
-    lines.push('');
-    lines.push(`❓ <b>Pertanyaan (${safeJob.screeningQuestions.length}):</b>\n<blockquote expandable>${escapeHtml(questionsText)}</blockquote>`);
+    suffixLines.push('');
+    suffixLines.push(`❓ <b>Pertanyaan (${safeJob.screeningQuestions.length}):</b>\n<blockquote expandable>${escapeHtml(questionsText)}</blockquote>`);
   }
 
   if (Array.isArray(safeJob.clientHistory) && safeJob.clientHistory.length > 0) {
@@ -363,10 +378,32 @@ export function formatTelegramJobMessage(job) {
       });
     if (histBlocks.length > 0) {
       const historyText = truncateText(histBlocks.join('\n'), 900);
-      lines.push('');
-      lines.push(`📜 <b>Riwayat Client (${totalCount}):</b>\n<blockquote expandable>${escapeHtml(historyText)}</blockquote>`);
+      suffixLines.push('');
+      suffixLines.push(`📜 <b>Riwayat Client (${totalCount}):</b>\n<blockquote expandable>${escapeHtml(historyText)}</blockquote>`);
     }
   }
+
+  const desc = String(safeJob.description || '').trim();
+  const descLines = [];
+  if (desc) {
+    const skeletonLines = [
+      ...prefixLines,
+      '',
+      '📝 <b>Deskripsi:</b>\n<blockquote expandable></blockquote>',
+      ...suffixLines
+    ];
+    const availableDescLen =
+      MAX_TELEGRAM_MESSAGE_LEN - getTelegramRenderedLength(skeletonLines.join('\n'));
+    if (availableDescLen > 0) {
+      const snippet = truncateText(desc, availableDescLen);
+      if (snippet) {
+        descLines.push('');
+        descLines.push(`📝 <b>Deskripsi:</b>\n<blockquote expandable>${escapeHtml(snippet)}</blockquote>`);
+      }
+    }
+  }
+
+  const lines = [...prefixLines, ...descLines, ...suffixLines];
 
   const url = String(safeJob.url || '').trim();
   const reply_markup = /^https?:\/\//i.test(url)
