@@ -32,6 +32,16 @@ import {
   sendWebhookAlert,
   showSystemDesktopNotification
 } from './lib/notifier.js';
+import {
+  enqueueFailedJobs,
+  flushSupabaseQueue,
+  getSupabaseQueue,
+  isSupabaseConfigured,
+  selectJobsForUpload,
+  sendSupabaseRunLog,
+  testSupabaseConnection,
+  uploadJobsToSupabase
+} from './lib/supabaseUploader.js';
 
 const ALARM_NAME = 'upwork-feed-check';
 const STATE_KEY = 'radarState';
@@ -65,8 +75,98 @@ const DEFAULT_STATE = {
   challengeTabIds: [],
   consecutiveFailures: 0,
   consecutiveRedirects: 0,
-  lastRedirectUrl: ''
+  lastRedirectUrl: '',
+  lastSupabaseSyncAt: null,
+  lastSupabaseError: '',
+  supabasePendingCount: 0
 };
+
+function getExtensionVersion() {
+  try {
+    return chrome.runtime.getManifest?.()?.version || '';
+  } catch {
+    return '';
+  }
+}
+
+async function syncCheckToSupabase({
+  scrapedJobs,
+  rawNewJobs,
+  filteredNewJobs,
+  wasBaseline,
+  settings,
+  runMeta,
+  prevSyncAt = null
+}) {
+  try {
+    if (!isSupabaseConfigured(settings)) {
+      const pending = await getSupabaseQueue().catch(() => []);
+      return {
+        skipped: true,
+        lastSupabaseSyncAt: prevSyncAt,
+        lastSupabaseError: '',
+        supabasePendingCount: pending.length
+      };
+    }
+
+    const extensionVersion = getExtensionVersion();
+    const flushRes = await flushSupabaseQueue({ settings, extensionVersion }).catch((err) => ({
+      ok: false,
+      flushedCount: 0,
+      pendingCount: 0,
+      error: String(err?.message || err || 'Gagal sync antrean Supabase.')
+    }));
+
+    const { jobs, recordSnapshots } = selectJobsForUpload({
+      scrapedJobs,
+      rawNewJobs,
+      filteredNewJobs,
+      wasBaseline,
+      settings
+    });
+
+    let lastSupabaseSyncAt = flushRes.flushedCount > 0 ? Date.now() : prevSyncAt;
+    let lastSupabaseError = flushRes.ok ? '' : String(flushRes.error || '');
+
+    if (jobs.length > 0 || settings.supabaseLogRuns) {
+      const uploadRes = await uploadJobsToSupabase({
+        jobs,
+        run: runMeta,
+        settings,
+        extensionVersion,
+        recordSnapshots
+      });
+
+      if (uploadRes.ok) {
+        lastSupabaseSyncAt = Date.now();
+        if (flushRes.ok) {
+          lastSupabaseError = '';
+        }
+      } else {
+        if (jobs.length > 0) {
+          await enqueueFailedJobs(jobs).catch(() => {});
+        }
+        lastSupabaseError = String(uploadRes.error || 'Gagal mengunggah ke Supabase.');
+      }
+    }
+
+    const pending = await getSupabaseQueue().catch(() => []);
+    return {
+      skipped: false,
+      lastSupabaseSyncAt,
+      lastSupabaseError,
+      supabasePendingCount: pending.length
+    };
+  } catch (err) {
+    const pending = await getSupabaseQueue().catch(() => []);
+    return {
+      skipped: false,
+      lastSupabaseSyncAt: prevSyncAt,
+      lastSupabaseError: String(err?.message || err || 'Gagal sinkronisasi Supabase.'),
+      supabasePendingCount: pending.length
+    };
+  }
+}
 
 async function getSettings() {
   const data = await chrome.storage.local.get(SETTINGS_KEY);
@@ -503,22 +603,42 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
     : (Array.isArray(curState.challengeTabIds) ? curState.challengeTabIds : []);
 
   if (!curState.isMonitoring) {
+    const failureStatus = isChallenge ? 'challenge_detected' : (isRedirect ? 'redirected' : 'error');
     await updateState({
       isChecking: false,
       checkingStartedAt: 0,
       lastCheckAt: nowDone,
-      status: isChallenge ? 'challenge_detected' : (isRedirect ? 'redirected' : 'error'),
+      status: failureStatus,
       lastRedirectUrl: cleanUrl,
       challengeTabIds: nextChallengeTabIds,
       statusMessage: `${cleanReason} Aktifkan pemantauan untuk retry otomatis.`,
       lastNewCount: 0
     });
+    void sendSupabaseRunLog({
+      run: {
+        startedAt: curState.checkingStartedAt || nowDone,
+        finishedAt: nowDone,
+        status: failureStatus,
+        recoveredFromChallenge: false,
+        isBaseline: false,
+        totalScraped: 0,
+        rawNewCount: 0,
+        matchedFilterCount: 0,
+        detailFetchedCount: 0,
+        tabMode: settings.tabMode || 'replace',
+        detailFetchMode: settings.detailFetchMode || 'incognito',
+        errorMessage: cleanReason,
+        redirectUrl: cleanUrl || null
+      },
+      settings,
+      extensionVersion: getExtensionVersion()
+    }).catch(() => {});
     return {
       shouldCloseTab: false,
       skipDefaultReschedule: false,
       response: {
         ok: false,
-        status: isChallenge ? 'challenge_detected' : (isRedirect ? 'redirected' : 'error'),
+        status: failureStatus,
         error: cleanReason,
         url: cleanUrl
       }
@@ -526,6 +646,28 @@ async function handleCheckFailure({ reason, detailUrl = '', isRedirect = false, 
   }
 
   const nextFailures = getFailureCount(curState) + 1;
+  const failureStatus = nextFailures >= MAX_RETRY_FAILURES
+    ? 'retry_limit'
+    : (isChallenge ? 'challenge_detected' : (isRedirect ? 'redirected' : 'error'));
+  void sendSupabaseRunLog({
+    run: {
+      startedAt: curState.checkingStartedAt || nowDone,
+      finishedAt: nowDone,
+      status: failureStatus,
+      recoveredFromChallenge: false,
+      isBaseline: false,
+      totalScraped: 0,
+      rawNewCount: 0,
+      matchedFilterCount: 0,
+      detailFetchedCount: 0,
+      tabMode: settings.tabMode || 'replace',
+      detailFetchMode: settings.detailFetchMode || 'incognito',
+      errorMessage: cleanReason,
+      redirectUrl: cleanUrl || null
+    },
+    settings,
+    extensionVersion: getExtensionVersion()
+  }).catch(() => {});
 
   if (nextFailures >= MAX_RETRY_FAILURES) {
     await chrome.alarms.clear(ALARM_NAME);
@@ -935,11 +1077,13 @@ async function completeSuccessfulCheck({
 
   const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
   let filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
+  let detailFetchedCount = 0;
 
   if (!wasBaseline && filteredNewJobs.length > 0) {
     try {
       const { enrichedJobs, enrichedMap } = await enrichNewJobs(filteredNewJobs, settings);
       filteredNewJobs = enrichedJobs;
+      detailFetchedCount = enrichedMap.size;
       if (enrichedMap.size > 0) {
         scrapedJobs = scrapedJobs.map((job) => enrichedMap.get(job.id) || job);
       }
@@ -947,6 +1091,30 @@ async function completeSuccessfulCheck({
       // Fallback to My Feed data without failing the overall check
     }
   }
+
+  const supabaseSync = await syncCheckToSupabase({
+    scrapedJobs,
+    rawNewJobs,
+    filteredNewJobs,
+    wasBaseline,
+    settings,
+    runMeta: {
+      startedAt: currentState.checkingStartedAt || scrapedAt,
+      finishedAt: Date.now(),
+      status: 'ok',
+      recoveredFromChallenge: Boolean(recoveredFromChallenge),
+      isBaseline: Boolean(wasBaseline),
+      totalScraped: scrapedJobs.length,
+      rawNewCount: rawNewJobs.length,
+      matchedFilterCount: filteredNewJobs.length,
+      detailFetchedCount,
+      tabMode,
+      detailFetchMode: settings.detailFetchMode || 'incognito',
+      errorMessage: null,
+      redirectUrl: null
+    },
+    prevSyncAt: currentState.lastSupabaseSyncAt ?? null
+  });
 
   const newIdSet = new Set(filteredNewJobs.map((j) => j.id));
 
@@ -1012,6 +1180,9 @@ async function completeSuccessfulCheck({
     lastRedirectUrl: '',
     challengeTabIds: [],
     lastFeedTabId: tabMode === 'autoClose' ? null : openedTabId,
+    lastSupabaseSyncAt: supabaseSync.lastSupabaseSyncAt,
+    lastSupabaseError: supabaseSync.lastSupabaseError,
+    supabasePendingCount: supabaseSync.supabasePendingCount,
     ...(tabMode === 'reuse' ? { reusedTabId: openedTabId } : {})
   });
 
@@ -1534,6 +1705,33 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           detailFetched: true
         }];
         return await sendWebhookAlert(sample, url);
+      }
+
+      case 'TEST_SUPABASE': {
+        const settings = await getSettings();
+        const url = message.supabaseIngestUrl ?? settings.supabaseIngestUrl;
+        const key = message.supabaseIngestKey ?? settings.supabaseIngestKey;
+        return await testSupabaseConnection(url, key);
+      }
+
+      case 'FLUSH_SUPABASE_QUEUE': {
+        const [settings, state] = await Promise.all([getSettings(), getState()]);
+        const flushRes = await flushSupabaseQueue({
+          settings,
+          extensionVersion: getExtensionVersion()
+        });
+        const nextState = await updateState({
+          lastSupabaseSyncAt: flushRes.flushedCount > 0 ? Date.now() : (state.lastSupabaseSyncAt ?? null),
+          lastSupabaseError: flushRes.ok ? '' : String(flushRes.error || ''),
+          supabasePendingCount: flushRes.pendingCount ?? 0
+        });
+        return {
+          ok: flushRes.ok,
+          flushedCount: flushRes.flushedCount,
+          pendingCount: flushRes.pendingCount,
+          error: flushRes.error,
+          state: { ...nextState, seenCount: Object.keys(nextState.seenJobIds || {}).length }
+        };
       }
 
       default:
