@@ -18,3 +18,8 @@ node_modules/
 # macOS / OS metadata
 .DS_Store
 Thumbs.db
+
+.agents
+skills-lock.json
+
+dashboard-plan/
