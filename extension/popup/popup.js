@@ -67,6 +67,18 @@ const els = {
   testTelegramBtn: document.getElementById('testTelegramBtn'),
   testTelegramLogBtn: document.getElementById('testTelegramLogBtn'),
   testWebhookBtn: document.getElementById('testWebhookBtn'),
+  supabaseEnabled: document.getElementById('supabaseEnabled'),
+  supabaseFields: document.getElementById('supabaseFields'),
+  supabaseIngestUrl: document.getElementById('supabaseIngestUrl'),
+  supabaseIngestKey: document.getElementById('supabaseIngestKey'),
+  supabaseScopeAllNew: document.getElementById('supabaseScopeAllNew'),
+  supabaseScopeFiltered: document.getElementById('supabaseScopeFiltered'),
+  supabaseScopeAllScraped: document.getElementById('supabaseScopeAllScraped'),
+  supabaseUploadBaseline: document.getElementById('supabaseUploadBaseline'),
+  supabaseLogRuns: document.getElementById('supabaseLogRuns'),
+  testSupabaseBtn: document.getElementById('testSupabaseBtn'),
+  flushSupabaseBtn: document.getElementById('flushSupabaseBtn'),
+  supabaseSyncMeta: document.getElementById('supabaseSyncMeta'),
   resetSeenBtn: document.getElementById('resetSeenBtn'),
   saveSettingsBtn: document.getElementById('saveSettingsBtn'),
   settingsFeedback: document.getElementById('settingsFeedback')
@@ -144,6 +156,33 @@ function renderStatus(state) {
     els.tabNewBadge.classList.remove('hidden');
   } else {
     els.tabNewBadge.classList.add('hidden');
+  }
+
+  const pendingCount = Number(state?.supabasePendingCount || 0);
+  if (pendingCount > 0) {
+    els.flushSupabaseBtn.textContent = `Sync Antrean (${pendingCount})`;
+    els.flushSupabaseBtn.classList.remove('hidden');
+  } else {
+    els.flushSupabaseBtn.classList.add('hidden');
+  }
+
+  const syncParts = [];
+  if (state?.lastSupabaseSyncAt) {
+    syncParts.push(`Terakhir sync: ${formatClock(state.lastSupabaseSyncAt)}`);
+  }
+  if (pendingCount > 0) {
+    syncParts.push(`Antrean: ${pendingCount} job`);
+  }
+  if (state?.lastSupabaseError) {
+    syncParts.push(`Error: ${state.lastSupabaseError}`);
+  }
+  if (syncParts.length > 0) {
+    els.supabaseSyncMeta.textContent = syncParts.join(' • ');
+    els.supabaseSyncMeta.classList.toggle('is-error', Boolean(state?.lastSupabaseError));
+    els.supabaseSyncMeta.classList.remove('hidden');
+  } else {
+    els.supabaseSyncMeta.textContent = '';
+    els.supabaseSyncMeta.classList.add('hidden');
   }
 }
 
@@ -273,6 +312,20 @@ function populateSettingsForm(settings) {
   els.telegramLogBotToken.value = settings.telegramLogBotToken || '';
   els.telegramLogChatId.value = settings.telegramLogChatId || '';
   els.webhookUrl.value = settings.webhookUrl || '';
+  els.supabaseEnabled.checked = Boolean(settings.supabaseEnabled);
+  els.supabaseFields.classList.toggle('hidden', !settings.supabaseEnabled);
+  els.supabaseIngestUrl.value = settings.supabaseIngestUrl || '';
+  els.supabaseIngestKey.value = settings.supabaseIngestKey || '';
+  const scope = settings.supabaseUploadScope || 'all_new';
+  if (scope === 'filtered_only') {
+    els.supabaseScopeFiltered.checked = true;
+  } else if (scope === 'all_scraped') {
+    els.supabaseScopeAllScraped.checked = true;
+  } else {
+    els.supabaseScopeAllNew.checked = true;
+  }
+  els.supabaseUploadBaseline.checked = settings.supabaseUploadBaseline !== false;
+  els.supabaseLogRuns.checked = settings.supabaseLogRuns !== false;
 }
 
 function readSettingsForm() {
@@ -282,6 +335,11 @@ function readSettingsForm() {
     : els.detailModeOff.checked
       ? 'off'
       : 'incognito';
+  const supabaseUploadScope = els.supabaseScopeFiltered.checked
+    ? 'filtered_only'
+    : els.supabaseScopeAllScraped.checked
+      ? 'all_scraped'
+      : 'all_new';
   return {
     intervalMinutes: Number.parseInt(els.intervalMinutes.value, 10) || 3,
     jitterEnabled: els.jitterEnabled.checked,
@@ -302,11 +360,17 @@ function readSettingsForm() {
     telegramChatId: els.telegramChatId.value.trim(),
     telegramLogBotToken: els.telegramLogBotToken.value.trim(),
     telegramLogChatId: els.telegramLogChatId.value.trim(),
-    webhookUrl: els.webhookUrl.value.trim()
+    webhookUrl: els.webhookUrl.value.trim(),
+    supabaseEnabled: els.supabaseEnabled.checked,
+    supabaseIngestUrl: els.supabaseIngestUrl.value.trim(),
+    supabaseIngestKey: els.supabaseIngestKey.value.trim(),
+    supabaseUploadScope,
+    supabaseUploadBaseline: els.supabaseUploadBaseline.checked,
+    supabaseLogRuns: els.supabaseLogRuns.checked
   };
 }
 
-async function ensureOptionalWebhookPermission(url) {
+async function ensureOptionalHostPermission(url, label = 'URL') {
   if (!url) return true;
   let originPattern;
   try {
@@ -320,7 +384,7 @@ async function ensureOptionalWebhookPermission(url) {
     }
     originPattern = `${parsed.origin}/*`;
   } catch {
-    throw new Error('Format Webhook URL tidak valid.');
+    throw new Error(`Format ${label} tidak valid.`);
   }
 
   const hasPerm = await chrome.permissions.contains({ origins: [originPattern] });
@@ -411,15 +475,26 @@ els.primeTimeEnabled.addEventListener('change', () => {
   els.primeTimeFields.classList.toggle('hidden', !els.primeTimeEnabled.checked);
 });
 
+els.supabaseEnabled.addEventListener('change', () => {
+  els.supabaseFields.classList.toggle('hidden', !els.supabaseEnabled.checked);
+});
+
 els.settingsForm.addEventListener('submit', async (e) => {
   e.preventDefault();
   clearFeedback();
   const nextSettings = readSettingsForm();
   try {
     if (nextSettings.webhookUrl) {
-      const granted = await ensureOptionalWebhookPermission(nextSettings.webhookUrl);
+      const granted = await ensureOptionalHostPermission(nextSettings.webhookUrl, 'Webhook URL');
       if (!granted) {
         showFeedback('Izin domain webhook ditolak. URL tetap bisa dipakai jika Anda memberi izin.', true);
+        return;
+      }
+    }
+    if (nextSettings.supabaseEnabled && nextSettings.supabaseIngestUrl) {
+      const granted = await ensureOptionalHostPermission(nextSettings.supabaseIngestUrl, 'Supabase Ingest URL');
+      if (!granted) {
+        showFeedback('Izin domain Supabase ditolak. Beri izin agar upload otomatis dapat berjalan.', true);
         return;
       }
     }
@@ -471,7 +546,7 @@ els.testWebhookBtn.addEventListener('click', async () => {
   clearFeedback();
   const url = els.webhookUrl.value.trim();
   try {
-    const granted = await ensureOptionalWebhookPermission(url);
+    const granted = await ensureOptionalHostPermission(url, 'Webhook URL');
     if (!granted) {
       showFeedback('Izin host webhook diperlukan sebelum mengirim test.', true);
       return;
@@ -481,6 +556,63 @@ els.testWebhookBtn.addEventListener('click', async () => {
     else showFeedback(res?.error || 'Gagal mengirim ke Webhook.', true);
   } catch (err) {
     showFeedback(String(err?.message || err), true);
+  }
+});
+
+els.testSupabaseBtn.addEventListener('click', async () => {
+  clearFeedback();
+  const url = els.supabaseIngestUrl.value.trim();
+  const key = els.supabaseIngestKey.value.trim();
+  if (!url) {
+    showFeedback('Isi Ingest Edge Function URL terlebih dahulu.', true);
+    return;
+  }
+  try {
+    const granted = await ensureOptionalHostPermission(url, 'Supabase Ingest URL');
+    if (!granted) {
+      showFeedback('Izin host Supabase diperlukan sebelum mengirim test.', true);
+      return;
+    }
+    const res = await sendMessage({
+      type: 'TEST_SUPABASE',
+      supabaseIngestUrl: url,
+      supabaseIngestKey: key
+    });
+    if (res?.ok) {
+      const suffix = res.serverTime ? ` (${res.serverTime})` : '';
+      showFeedback(`Koneksi Supabase berhasil!${suffix}`);
+    } else {
+      showFeedback(res?.error || 'Gagal terhubung ke Supabase.', true);
+    }
+  } catch (err) {
+    showFeedback(String(err?.message || err), true);
+  }
+});
+
+els.flushSupabaseBtn.addEventListener('click', async () => {
+  clearFeedback();
+  els.flushSupabaseBtn.disabled = true;
+  try {
+    const url = currentSettings?.supabaseIngestUrl || els.supabaseIngestUrl.value.trim();
+    if (url) {
+      const granted = await ensureOptionalHostPermission(url, 'Supabase Ingest URL');
+      if (!granted) {
+        showFeedback('Izin host Supabase diperlukan sebelum sinkronisasi.', true);
+        return;
+      }
+    }
+    const res = await sendMessage({ type: 'FLUSH_SUPABASE_QUEUE' });
+    if (res?.state) currentState = res.state;
+    renderStatus(currentState);
+    if (res?.ok) {
+      showFeedback(`Antrean tersinkron (${res.flushedCount || 0} job diunggah).`);
+    } else {
+      showFeedback(res?.error || `Sync berhenti (${res?.pendingCount || 0} job masih di antrean).`, true);
+    }
+  } catch (err) {
+    showFeedback(String(err?.message || err), true);
+  } finally {
+    els.flushSupabaseBtn.disabled = false;
   }
 });
 

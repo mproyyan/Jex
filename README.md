@@ -51,6 +51,19 @@ Ekstensi Chrome lokal (tanpa server / VPS, tanpa build step) untuk memantau job 
 - Paste URL ke tab **Pengaturan**, klik **Test Webhook**, lalu **Simpan Pengaturan**.
 - Untuk custom webhook di luar `discord.com`/`discordapp.com`, Chrome akan meminta izin domain terkait secara otomatis saat Anda menekan **Test Webhook** atau **Simpan Pengaturan**.
 
+## Setup Upload ke Supabase (Opsional — Edge Function)
+
+Ekstensi dapat mengunggah setiap job baru secara netral ke endpoint Supabase Edge Function (`ingest-jobs`) tanpa mengganggu notifikasi Desktop, Suara, Telegram, atau Webhook:
+
+1. Deploy Edge Function `ingest-jobs` di project Supabase Anda dengan secret `INGEST_SECRET` (jangan pernah memasukkan `service_role` key ke ekstensi).
+2. Di tab **Pengaturan → Database (Supabase)**, aktifkan **Aktifkan Upload ke Supabase**, lalu isi:
+   - **Ingest Edge Function URL** (mis. `https://<project-ref>.supabase.co/functions/v1/ingest-jobs`).
+   - **Ingest Secret Key (`x-ingest-key`)** yang cocok dengan `INGEST_SECRET`.
+   - **Scope Upload**: default `Semua job baru` (`all_new`, menandai hasil filter via `matchedFilter`), atau pilih `filtered_only` / `all_scraped` (menyertakan `recordSnapshots: true`).
+   - Opsional: **Upload baseline pertama** dan **Catat log run / error / Cloudflare**.
+3. Klik **Test Koneksi** — Chrome akan meminta izin domain Supabase menggunakan `optional_host_permissions` (mendukung Supabase Cloud maupun `localhost`).
+4. Klik **Simpan Pengaturan**. Jika upload gagal sementara (offline / server 5xx), job otomatis disimpan di antrean lokal (maks. `300` job, dikirim ulang per batch `50` job) dan juga bisa disinkronkan manual melalui tombol **Sync Antrean**.
+
 ## Troubleshooting
 
 - **Status `Perlu Login`**: Sesi Upwork Anda habis. Login kembali pada tab Upwork yang terbuka, lalu klik **Cek**.

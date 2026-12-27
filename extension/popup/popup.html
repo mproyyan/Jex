@@ -206,6 +206,55 @@
             </div>
           </fieldset>
 
+          <fieldset class="card-group">
+            <legend>Database (Supabase)</legend>
+            <label class="field checkbox-inline">
+              <input id="supabaseEnabled" type="checkbox">
+              <span>Aktifkan Upload ke Supabase</span>
+            </label>
+
+            <div id="supabaseFields" class="supabase-fields hidden">
+              <label class="field">
+                <span>Ingest Edge Function URL</span>
+                <input id="supabaseIngestUrl" type="url" placeholder="https://<project-ref>.supabase.co/functions/v1/ingest-jobs">
+              </label>
+              <label class="field">
+                <span>Ingest Secret Key (x-ingest-key)</span>
+                <input id="supabaseIngestKey" type="password" placeholder="x-ingest-key secret" autocomplete="off">
+              </label>
+
+              <div class="radio-group">
+                <label class="radio-option">
+                  <input id="supabaseScopeAllNew" name="supabaseUploadScope" type="radio" value="all_new">
+                  <span>Semua job baru (disarankan — tandai hasil filter)</span>
+                </label>
+                <label class="radio-option">
+                  <input id="supabaseScopeFiltered" name="supabaseUploadScope" type="radio" value="filtered_only">
+                  <span>Hanya job yang lolos filter</span>
+                </label>
+                <label class="radio-option">
+                  <input id="supabaseScopeAllScraped" name="supabaseUploadScope" type="radio" value="all_scraped">
+                  <span>Semua job di feed tiap cek (dengan snapshot)</span>
+                </label>
+              </div>
+
+              <label class="field checkbox-inline">
+                <input id="supabaseUploadBaseline" type="checkbox">
+                <span>Upload baseline pertama</span>
+              </label>
+              <label class="field checkbox-inline">
+                <input id="supabaseLogRuns" type="checkbox">
+                <span>Catat log run / error / Cloudflare</span>
+              </label>
+
+              <div class="row-actions">
+                <button id="testSupabaseBtn" class="btn btn-tertiary btn-xs" type="button">Test Koneksi</button>
+                <button id="flushSupabaseBtn" class="btn btn-secondary btn-xs hidden" type="button">Sync Antrean</button>
+              </div>
+              <div id="supabaseSyncMeta" class="sync-meta hidden"></div>
+            </div>
+          </fieldset>
+
           <div id="settingsFeedback" class="feedback hidden"></div>
 
           <div class="settings-footer">
