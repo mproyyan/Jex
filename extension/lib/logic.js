@@ -312,11 +312,18 @@ export const DEFAULT_SETTINGS = {
   telegramChatId: '',
   telegramLogBotToken: '',
   telegramLogChatId: '',
-  webhookUrl: ''
+  webhookUrl: '',
+  supabaseEnabled: false,
+  supabaseIngestUrl: '',
+  supabaseIngestKey: '',
+  supabaseUploadScope: 'all_new',
+  supabaseUploadBaseline: true,
+  supabaseLogRuns: true
 };
 
 const VALID_TAB_MODES = new Set(['replace', 'autoClose', 'reuse']);
 const VALID_DETAIL_FETCH_MODES = new Set(['incognito', 'normal', 'off']);
+const VALID_SUPABASE_SCOPES = new Set(['all_new', 'filtered_only', 'all_scraped']);
 
 export function isMyFeedUrl(url) {
   if (!url) return false;
@@ -414,6 +421,14 @@ export function mergeSettings(partial) {
   merged.telegramLogBotToken = String(merged.telegramLogBotToken || '').trim();
   merged.telegramLogChatId = String(merged.telegramLogChatId || '').trim();
   merged.webhookUrl = String(merged.webhookUrl || '').trim();
+  merged.supabaseEnabled = Boolean(merged.supabaseEnabled);
+  merged.supabaseIngestUrl = String(merged.supabaseIngestUrl || '').trim();
+  merged.supabaseIngestKey = String(merged.supabaseIngestKey || '').trim();
+  merged.supabaseUploadScope = VALID_SUPABASE_SCOPES.has(merged.supabaseUploadScope)
+    ? merged.supabaseUploadScope
+    : DEFAULT_SETTINGS.supabaseUploadScope;
+  merged.supabaseUploadBaseline = Boolean(merged.supabaseUploadBaseline);
+  merged.supabaseLogRuns = Boolean(merged.supabaseLogRuns);
   return merged;
 }
 

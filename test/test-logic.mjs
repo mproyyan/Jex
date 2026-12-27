@@ -493,4 +493,30 @@ assert.equal(isJobDetailUrl('https://www.upwork.com/ab/account-security/login'),
 assert.equal(isJobDetailUrl('https://example.com/jobs/~02123'), false);
 assert.equal(isJobDetailUrl('invalid-url'), false);
 
+// 15. Supabase upload settings defaults & normalization
+assert.equal(DEFAULT_SETTINGS.supabaseEnabled, false);
+assert.equal(DEFAULT_SETTINGS.supabaseIngestUrl, '');
+assert.equal(DEFAULT_SETTINGS.supabaseIngestKey, '');
+assert.equal(DEFAULT_SETTINGS.supabaseUploadScope, 'all_new');
+assert.equal(DEFAULT_SETTINGS.supabaseUploadBaseline, true);
+assert.equal(DEFAULT_SETTINGS.supabaseLogRuns, true);
+
+const sSupa = mergeSettings({
+  supabaseEnabled: 1,
+  supabaseIngestUrl: '  https://proj.supabase.co/functions/v1/ingest-jobs  ',
+  supabaseIngestKey: '  secret-key  ',
+  supabaseUploadScope: 'all_scraped',
+  supabaseUploadBaseline: 0,
+  supabaseLogRuns: false
+});
+assert.equal(sSupa.supabaseEnabled, true);
+assert.equal(sSupa.supabaseIngestUrl, 'https://proj.supabase.co/functions/v1/ingest-jobs');
+assert.equal(sSupa.supabaseIngestKey, 'secret-key');
+assert.equal(sSupa.supabaseUploadScope, 'all_scraped');
+assert.equal(sSupa.supabaseUploadBaseline, false);
+assert.equal(sSupa.supabaseLogRuns, false);
+
+assert.equal(mergeSettings({ supabaseUploadScope: 'filtered_only' }).supabaseUploadScope, 'filtered_only');
+assert.equal(mergeSettings({ supabaseUploadScope: 'invalid' }).supabaseUploadScope, 'all_new');
+
 console.log('ALL logic tests passed!');
