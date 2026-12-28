@@ -625,7 +625,12 @@ export async function showSystemDesktopNotification(title, message, url = UPWORK
   }
 }
 
-export function formatTelegramSystemNotice(title, lines = [], actionUrl = '') {
+export function formatTelegramSystemNotice(
+  title,
+  lines = [],
+  actionUrl = '',
+  actionLabel = '🔗 Buka Upwork My Feed'
+) {
   const header = `<b>${escapeHtml(title || 'Upwork Feed Radar')}</b>`;
   const bodyLines = (Array.isArray(lines) ? lines : [lines])
     .filter((line) => line != null && String(line).trim() !== '')
@@ -633,16 +638,69 @@ export function formatTelegramSystemNotice(title, lines = [], actionUrl = '') {
 
   const text = bodyLines.length > 0 ? `${header}\n\n${bodyLines.join('\n')}` : header;
   const cleanUrl = String(actionUrl || '').trim();
+  const label = String(actionLabel || '').trim() || '🔗 Buka Upwork My Feed';
   const reply_markup = /^https?:\/\//i.test(cleanUrl)
     ? {
-        inline_keyboard: [[{ text: '🔗 Buka Upwork My Feed', url: cleanUrl }]]
+        inline_keyboard: [[{ text: label, url: cleanUrl }]]
       }
     : undefined;
 
   return { text, reply_markup };
 }
 
-export async function sendTelegramSystemNotice(title, lines, botToken, chatId, actionUrl = '') {
+export function formatDetailFailureNotice(
+  failures = [],
+  { mode = 'incognito', targetCount = 0, timestampMs = Date.now() } = {}
+) {
+  const list = Array.isArray(failures) ? failures.filter(Boolean) : [];
+  if (list.length === 0) return null;
+
+  const modeLabel = mode === 'normal' ? 'Browser Normal' : 'Incognito';
+  const isIncognitoBlocked = list.every((f) => f?.isIncognitoNotAllowed === true);
+  const title = isIncognitoBlocked
+    ? '⚠️ Gagal Scrape Detail Job (Izin Incognito Nonaktif)'
+    : (targetCount > 0
+      ? `⚠️ Gagal Scrape Detail Job (${list.length}/${targetCount})`
+      : `⚠️ Gagal Scrape Detail Job (${list.length})`);
+
+  const lines = [`Mode: ${modeLabel}`];
+  const clock = formatTimeHMS(timestampMs);
+  if (clock) {
+    lines.push(`Waktu: ${clock}`);
+  }
+
+  for (const failure of list.slice(0, 5)) {
+    const label = failure.jobTitle
+      ? `${failure.jobTitle}${failure.jobId ? ` (${failure.jobId})` : ''}`
+      : (failure.jobId || 'Job tidak diketahui');
+    const attemptTag = Number(failure.attempts) > 0 ? ` [${failure.attempts}x coba]` : '';
+    const reason = String(failure.reason || 'Detail job gagal diambil.').trim();
+    lines.push(`• ${label} — ${reason}${attemptTag}`);
+    if (failure.redirectUrl && failure.redirectUrl !== failure.jobUrl) {
+      lines.push(`  Redirect: ${failure.redirectUrl}`);
+    }
+  }
+  if (list.length > 5) {
+    lines.push(`...dan ${list.length - 5} job lainnya.`);
+  }
+  lines.push('Tindakan: Job tetap diproses memakai data fallback dari My Feed.');
+
+  const singleJobUrl = list.length === 1 ? String(list[0].jobUrl || '').trim() : '';
+  const hasSingleJobUrl = /^https?:\/\//i.test(singleJobUrl);
+  const actionUrl = hasSingleJobUrl ? singleJobUrl : UPWORK_FEED_URL;
+  const actionLabel = hasSingleJobUrl ? '🔗 Buka Detail Job' : '🔗 Buka Upwork My Feed';
+
+  return { title, lines, actionUrl, actionLabel };
+}
+
+export async function sendTelegramSystemNotice(
+  title,
+  lines,
+  botToken,
+  chatId,
+  actionUrl = '',
+  actionLabel = '🔗 Buka Upwork My Feed'
+) {
   const token = String(botToken || '').trim();
   const chat = String(chatId || '').trim();
   if (!token || !chat) {
@@ -650,7 +708,7 @@ export async function sendTelegramSystemNotice(title, lines, botToken, chatId, a
   }
 
   const endpoint = `https://api.telegram.org/bot${token}/sendMessage`;
-  const { text, reply_markup } = formatTelegramSystemNotice(title, lines, actionUrl);
+  const { text, reply_markup } = formatTelegramSystemNotice(title, lines, actionUrl, actionLabel);
   const payload = {
     chat_id: chat,
     text,

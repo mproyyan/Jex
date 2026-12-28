@@ -3,6 +3,7 @@ import {
   MAX_SUPABASE_QUEUE,
   SUPABASE_BATCH_SIZE,
   SUPABASE_QUEUE_KEY,
+  buildDetailFailureRunLog,
   buildIngestPayload,
   enqueueFailedJobs,
   flushSupabaseQueue,
@@ -394,6 +395,75 @@ assert.equal(capped[capped.length - 1].id, 'job-25');
   assert.equal(sentRes.ok, true);
   assert.deepEqual(sent.jobs, []);
   assert.equal(sent.run.status, 'challenge_detected');
+}
+
+// 9. buildDetailFailureRunLog
+{
+  const settings = { tabMode: 'replace', detailFetchMode: 'normal' };
+
+  const challengeLog = buildDetailFailureRunLog(
+    {
+      jobId: '2136788530034767806',
+      jobTitle: 'Golang API',
+      jobUrl: 'https://www.upwork.com/jobs/~022136788530034767806',
+      mode: 'incognito',
+      reason: 'Cloudflare challenge terdeteksi.',
+      isChallenge: true,
+      attempts: 4,
+      startedAt: 1000,
+      finishedAt: 5000
+    },
+    { settings, tabMode: 'reuse', nowMs: 9999 }
+  );
+  assert.equal(challengeLog.status, 'detail_challenge_detected');
+  assert.equal(challengeLog.startedAt, 1000);
+  assert.equal(challengeLog.finishedAt, 5000);
+  assert.equal(challengeLog.tabMode, 'reuse');
+  assert.equal(challengeLog.detailFetchMode, 'incognito');
+  assert.equal(challengeLog.detailFetchedCount, 0);
+  assert.equal(challengeLog.redirectUrl, 'https://www.upwork.com/jobs/~022136788530034767806');
+  assert.equal(challengeLog.errorMessage, '[Detail] 2136788530034767806 — Golang API: Cloudflare challenge terdeteksi. (4x coba)');
+
+  const redirectLog = buildDetailFailureRunLog(
+    {
+      jobId: '123',
+      jobTitle: 'Laravel Dev',
+      jobUrl: 'https://www.upwork.com/jobs/~02123',
+      redirectUrl: 'https://www.upwork.com/ab/account-security/login',
+      reason: 'Ter-redirect ke login',
+      isRedirect: true,
+      attempts: 4
+    },
+    { settings, nowMs: 7777 }
+  );
+  assert.equal(redirectLog.status, 'detail_redirected');
+  assert.equal(redirectLog.redirectUrl, 'https://www.upwork.com/ab/account-security/login');
+  assert.equal(redirectLog.startedAt, 7777);
+  assert.equal(redirectLog.finishedAt, 7777);
+  assert.equal(redirectLog.detailFetchMode, 'normal');
+
+  const blockedLog = buildDetailFailureRunLog(
+    {
+      reason: 'Izin incognito belum aktif',
+      isIncognitoNotAllowed: true,
+      attempts: 0
+    },
+    { settings, nowMs: 8888 }
+  );
+  assert.equal(blockedLog.status, 'detail_incognito_blocked');
+  assert.equal(blockedLog.errorMessage, '[Detail] Izin incognito belum aktif');
+  assert.equal(blockedLog.redirectUrl, null);
+
+  const genericLog = buildDetailFailureRunLog(
+    {
+      jobId: '456',
+      reason: 'Timeout halaman detail',
+      attempts: 4
+    },
+    { settings, nowMs: 6666 }
+  );
+  assert.equal(genericLog.status, 'detail_error');
+  assert.equal(genericLog.errorMessage, '[Detail] 456: Timeout halaman detail (4x coba)');
 }
 
 console.log('ALL supabase uploader tests passed!');

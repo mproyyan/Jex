@@ -359,6 +359,43 @@ export async function testSupabaseConnection(
   };
 }
 
+export function buildDetailFailureRunLog(
+  failure,
+  { settings = {}, tabMode = '', nowMs = Date.now() } = {}
+) {
+  let status = 'detail_error';
+  if (failure?.isIncognitoNotAllowed) {
+    status = 'detail_incognito_blocked';
+  } else if (failure?.isChallenge) {
+    status = 'detail_challenge_detected';
+  } else if (failure?.isRedirect) {
+    status = 'detail_redirected';
+  }
+
+  const jobPart = [failure?.jobId, failure?.jobTitle].filter(Boolean).join(' — ');
+  const reason = String(failure?.reason || 'Detail job gagal diambil.').trim();
+  const attemptsTag = Number(failure?.attempts) > 0 ? ` (${failure.attempts}x coba)` : '';
+  const errorMessage = jobPart
+    ? `[Detail] ${jobPart}: ${reason}${attemptsTag}`
+    : `[Detail] ${reason}${attemptsTag}`;
+
+  return {
+    startedAt: failure?.startedAt || nowMs,
+    finishedAt: failure?.finishedAt || nowMs,
+    status,
+    recoveredFromChallenge: false,
+    isBaseline: false,
+    totalScraped: 0,
+    rawNewCount: 0,
+    matchedFilterCount: 0,
+    detailFetchedCount: 0,
+    tabMode: tabMode || settings?.tabMode || 'replace',
+    detailFetchMode: failure?.mode || settings?.detailFetchMode || 'incognito',
+    errorMessage,
+    redirectUrl: failure?.redirectUrl || failure?.jobUrl || null
+  };
+}
+
 export async function sendSupabaseRunLog({
   run = null,
   settings = {},

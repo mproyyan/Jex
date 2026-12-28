@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { formatTimeHMS } from '../extension/lib/logic.js';
 import {
   MAX_TELEGRAM_MESSAGE_LEN,
+  formatDetailFailureNotice,
   formatTelegramJobMessage,
   formatTelegramSystemNotice,
   getTelegramRenderedLength
@@ -112,6 +113,65 @@ assert.deepEqual(notice.reply_markup, {
 
 const noticeNoBtn = formatTelegramSystemNotice('Info', ['Line 1']);
 assert.equal(noticeNoBtn.reply_markup, undefined);
+
+const noticeCustomLabel = formatTelegramSystemNotice(
+  'Detail',
+  ['Body'],
+  'https://www.upwork.com/jobs/~02123',
+  '🔗 Buka Detail Job'
+);
+assert.deepEqual(noticeCustomLabel.reply_markup, {
+  inline_keyboard: [[{ text: '🔗 Buka Detail Job', url: 'https://www.upwork.com/jobs/~02123' }]]
+});
+
+// formatDetailFailureNotice
+assert.equal(formatDetailFailureNotice([]), null);
+assert.equal(formatDetailFailureNotice(null), null);
+
+const singleFailTs = new Date(2026, 11, 28, 20, 30, 45).getTime();
+const singleFail = formatDetailFailureNotice(
+  [{
+    jobId: '2136788530034767806',
+    jobTitle: 'Golang REST API Engineer',
+    jobUrl: 'https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fmy-feed%2Fdetails%2F~022136788530034767806',
+    reason: 'Halaman detail ter-redirect ke www.upwork.com/ab/account-security/login.',
+    redirectUrl: 'https://www.upwork.com/ab/account-security/login',
+    attempts: 4
+  }],
+  { mode: 'normal', targetCount: 2, timestampMs: singleFailTs }
+);
+assert.equal(singleFail.title, '⚠️ Gagal Scrape Detail Job (1/2)');
+assert.equal(singleFail.actionUrl, 'https://www.upwork.com/jobs/~022136788530034767806?referrer_url_path=%2Fmy-feed%2Fdetails%2F~022136788530034767806');
+assert.equal(singleFail.actionLabel, '🔗 Buka Detail Job');
+assert.ok(singleFail.lines.includes('Mode: Browser Normal'));
+assert.ok(singleFail.lines.includes(`Waktu: ${formatTimeHMS(singleFailTs)}`));
+assert.ok(singleFail.lines.some((l) => l.includes('Golang REST API Engineer (2136788530034767806)') && l.includes('[4x coba]')));
+assert.ok(singleFail.lines.some((l) => l.includes('Redirect: https://www.upwork.com/ab/account-security/login')));
+
+const multiFail = formatDetailFailureNotice(
+  [
+    { jobId: '1', jobTitle: 'Job A', jobUrl: 'https://www.upwork.com/jobs/~021', reason: 'timeout', attempts: 4 },
+    { jobId: '2', jobTitle: 'Job B', jobUrl: 'https://www.upwork.com/jobs/~022', reason: 'cloudflare', attempts: 0 }
+  ],
+  { mode: 'incognito', targetCount: 3, timestampMs: singleFailTs }
+);
+assert.equal(multiFail.title, '⚠️ Gagal Scrape Detail Job (2/3)');
+assert.equal(multiFail.actionUrl, 'https://www.upwork.com/nx/find-work/my-feed?fromAppshell=1');
+assert.equal(multiFail.actionLabel, '🔗 Buka Upwork My Feed');
+assert.ok(multiFail.lines.includes('Mode: Incognito'));
+assert.ok(multiFail.lines.some((l) => l.includes('Job B (2) — cloudflare') && !l.includes('x coba]')));
+
+const incognitoBlocked = formatDetailFailureNotice(
+  [{
+    jobId: '9',
+    jobTitle: '3 job baru',
+    isIncognitoNotAllowed: true,
+    reason: 'Izin "Allow in Incognito" belum diaktifkan untuk ekstensi.',
+    attempts: 0
+  }],
+  { mode: 'incognito', targetCount: 3, timestampMs: singleFailTs }
+);
+assert.equal(incognitoBlocked.title, '⚠️ Gagal Scrape Detail Job (Izin Incognito Nonaktif)');
 
 // Enriched drawer job formatting & HTML escaping
 const enrichedJob = {
