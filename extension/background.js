@@ -26,6 +26,7 @@ import {
 import {
   consumeNotificationUrl,
   dispatchAlerts,
+  formatDetailFailureNotice,
   playAlertSound,
   sendTelegramAlert,
   sendTelegramSystemNotice,
@@ -33,6 +34,7 @@ import {
   showSystemDesktopNotification
 } from './lib/notifier.js';
 import {
+  buildDetailFailureRunLog,
   enqueueFailedJobs,
   flushSupabaseQueue,
   getSupabaseQueue,
@@ -788,7 +790,12 @@ async function scrapeJobDetailInTab(tabId, { isLoggedInMode = false } = {}) {
   const loadedTab = await chrome.tabs.get(tabId);
   const loadedUrl = String(loadedTab?.url || '');
   if (!isJobDetailUrl(loadedUrl)) {
-    return { ok: false, reason: `Halaman detail ter-redirect ke ${summarizeShortUrl(loadedUrl)}.` };
+    return {
+      ok: false,
+      isRedirect: true,
+      redirectUrl: loadedUrl,
+      reason: `Halaman detail ter-redirect ke ${summarizeShortUrl(loadedUrl)}.`
+    };
   }
 
   await chrome.scripting.executeScript({
@@ -831,6 +838,7 @@ async function scrapeJobDetailInTab(tabId, { isLoggedInMode = false } = {}) {
           ok: false,
           isChallenge: true,
           abortBatch: true,
+          redirectUrl: location.href,
           reason: 'Cloudflare challenge terdeteksi pada halaman detail job.'
         };
       }
@@ -842,6 +850,7 @@ async function scrapeJobDetailInTab(tabId, { isLoggedInMode = false } = {}) {
             ok: false,
             isChallenge: true,
             abortBatch: true,
+            redirectUrl: location.href,
             reason: 'Cloudflare challenge terdeteksi pada halaman detail job.'
           };
         }
@@ -887,9 +896,17 @@ async function scrapeJobDetailInTab(tabId, { isLoggedInMode = false } = {}) {
 }
 
 async function fetchJobDetailWithRetries(job, mode) {
+  const startedAt = Date.now();
   const detailUrl = buildIncognitoJobDetailUrl(job);
   if (!detailUrl) {
-    return { ok: false, reason: 'URL detail job tidak valid.' };
+    return {
+      ok: false,
+      reason: 'URL detail job tidak valid.',
+      attempts: 0,
+      detailUrl: '',
+      startedAt,
+      finishedAt: Date.now()
+    };
   }
 
   // Kedua mode menggunakan alur yang sama: maksimal empat tab percobaan,
@@ -960,8 +977,60 @@ async function fetchJobDetailWithRetries(job, mode) {
     ok: false,
     abortBatch: false,
     attempts: maxAttempts,
+    detailUrl,
+    startedAt,
+    finishedAt: Date.now(),
     retainedTabIds: []
   };
+}
+
+async function logDetailScrapeFailures({ detailFailures, targetCount, settings, tabMode }) {
+  try {
+    const list = Array.isArray(detailFailures) ? detailFailures.filter(Boolean) : [];
+    if (list.length === 0) return;
+
+    const tasks = [];
+
+    if (settings.telegramLogBotToken && settings.telegramLogChatId) {
+      const notice = formatDetailFailureNotice(list, {
+        mode: settings.detailFetchMode || 'incognito',
+        targetCount,
+        timestampMs: Date.now()
+      });
+      if (notice) {
+        tasks.push(
+          sendTelegramSystemNotice(
+            notice.title,
+            notice.lines,
+            settings.telegramLogBotToken,
+            settings.telegramLogChatId,
+            notice.actionUrl,
+            notice.actionLabel
+          ).catch(() => {})
+        );
+      }
+    }
+
+    if (isSupabaseConfigured(settings) && settings.supabaseLogRuns) {
+      const extensionVersion = getExtensionVersion();
+      for (const failure of list) {
+        const run = buildDetailFailureRunLog(failure, { settings, tabMode });
+        tasks.push(
+          sendSupabaseRunLog({
+            run,
+            settings,
+            extensionVersion
+          }).catch(() => {})
+        );
+      }
+    }
+
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+  } catch {
+    // Never let failure logging interrupt job alerts or main sync
+  }
 }
 
 async function enrichNewJobs(newJobs, settings) {
@@ -969,9 +1038,19 @@ async function enrichNewJobs(newJobs, settings) {
   const enrichedJobs = [...list];
   const enrichedMap = new Map();
   const mode = settings?.detailFetchMode || 'incognito';
+  const targetCount = Math.min(list.length, MAX_DETAIL_FETCH_PER_RUN);
+  let detailSucceededCount = 0;
+  const detailFailures = [];
 
   if (list.length === 0 || mode === 'off') {
-    return { enrichedJobs, enrichedMap, incognitoNotAllowed: false };
+    return {
+      enrichedJobs,
+      enrichedMap,
+      detailSucceededCount: 0,
+      detailFailures,
+      targetCount: 0,
+      incognitoNotAllowed: false
+    };
   }
 
   if (mode === 'incognito') {
@@ -987,20 +1066,56 @@ async function enrichNewJobs(newJobs, settings) {
         enrichedJobs[i] = fallback;
         enrichedMap.set(list[i].id, fallback);
       }
-      return { enrichedJobs, enrichedMap, incognitoNotAllowed: true };
+      const nowTs = Date.now();
+      detailFailures.push({
+        jobId: list[0]?.id || '',
+        jobTitle: list.length === 1 ? (list[0]?.title || '') : `${targetCount} job baru`,
+        jobUrl: list.length === 1 ? (list[0]?.url || '') : '',
+        mode,
+        reason: 'Izin "Allow in Incognito" belum diaktifkan untuk ekstensi.',
+        isChallenge: false,
+        isRedirect: false,
+        isIncognitoNotAllowed: true,
+        redirectUrl: '',
+        attempts: 0,
+        startedAt: nowTs,
+        finishedAt: nowTs
+      });
+      return {
+        enrichedJobs,
+        enrichedMap,
+        detailSucceededCount: 0,
+        detailFailures,
+        targetCount,
+        incognitoNotAllowed: true
+      };
     }
   }
 
-  const targetCount = Math.min(list.length, MAX_DETAIL_FETCH_PER_RUN);
   const modeLabel = mode === 'normal' ? 'browser normal' : 'incognito';
   let abortRemaining = false;
 
   for (let i = 0; i < targetCount; i += 1) {
     const job = list[i];
     if (abortRemaining) {
+      const nowTs = Date.now();
       const fallback = { ...job, detailFetched: false };
       enrichedJobs[i] = fallback;
       enrichedMap.set(job.id, fallback);
+      detailFailures.push({
+        jobId: job?.id || '',
+        jobTitle: job?.title || '',
+        jobUrl: job?.url || '',
+        mode,
+        reason: 'Dibatalkan karena percobaan sebelumnya terkena Cloudflare challenge.',
+        isChallenge: true,
+        isRedirect: false,
+        isIncognitoNotAllowed: false,
+        redirectUrl: '',
+        attempts: 0,
+        startedAt: nowTs,
+        finishedAt: nowTs
+      });
       continue;
     }
 
@@ -1009,6 +1124,7 @@ async function enrichNewJobs(newJobs, settings) {
       statusMessage: `Mengambil detail job baru via ${modeLabel} (${i + 1}/${targetCount})...`
     });
 
+    const attemptStartedAt = Date.now();
     // Mode normal dan incognito memakai strategi retry serta pengelolaan tab
     // yang identik; perbedaannya hanya cara membuka tab dan status login.
     const res = await fetchJobDetailWithRetries(job, mode);
@@ -1017,10 +1133,25 @@ async function enrichNewJobs(newJobs, settings) {
       const merged = mergeJobWithDetail(job, res.detail);
       enrichedJobs[i] = merged;
       enrichedMap.set(job.id, merged);
+      detailSucceededCount += 1;
     } else {
       const fallback = { ...job, detailFetched: false };
       enrichedJobs[i] = fallback;
       enrichedMap.set(job.id, fallback);
+      detailFailures.push({
+        jobId: job?.id || '',
+        jobTitle: job?.title || '',
+        jobUrl: res.detailUrl || job?.url || '',
+        mode,
+        reason: String(res.reason || 'Detail job gagal diambil.'),
+        isChallenge: Boolean(res.isChallenge),
+        isRedirect: Boolean(res.isRedirect),
+        isIncognitoNotAllowed: false,
+        redirectUrl: String(res.redirectUrl || ''),
+        attempts: typeof res.attempts === 'number' ? res.attempts : 0,
+        startedAt: res.startedAt || attemptStartedAt,
+        finishedAt: res.finishedAt || Date.now()
+      });
       if (res.abortBatch) {
         abortRemaining = true;
       }
@@ -1031,7 +1162,14 @@ async function enrichNewJobs(newJobs, settings) {
     }
   }
 
-  return { enrichedJobs, enrichedMap, incognitoNotAllowed: false };
+  return {
+    enrichedJobs,
+    enrichedMap,
+    detailSucceededCount,
+    detailFailures,
+    targetCount,
+    incognitoNotAllowed: false
+  };
 }
 
 async function completeSuccessfulCheck({
@@ -1078,18 +1216,52 @@ async function completeSuccessfulCheck({
   const prunedSeen = pruneSeenMap(nextSeen, DEFAULT_MAX_SEEN);
   let filteredNewJobs = wasBaseline ? [] : rawNewJobs.filter((job) => matchesFilters(job, settings));
   let detailFetchedCount = 0;
+  let detailFailures = [];
+  let detailTargetCount = 0;
 
   if (!wasBaseline && filteredNewJobs.length > 0) {
     try {
-      const { enrichedJobs, enrichedMap } = await enrichNewJobs(filteredNewJobs, settings);
+      const {
+        enrichedJobs,
+        enrichedMap,
+        detailSucceededCount,
+        detailFailures: failures,
+        targetCount
+      } = await enrichNewJobs(filteredNewJobs, settings);
       filteredNewJobs = enrichedJobs;
-      detailFetchedCount = enrichedMap.size;
+      detailFetchedCount = detailSucceededCount;
+      detailFailures = Array.isArray(failures) ? failures : [];
+      detailTargetCount = targetCount;
       if (enrichedMap.size > 0) {
         scrapedJobs = scrapedJobs.map((job) => enrichedMap.get(job.id) || job);
       }
-    } catch {
+    } catch (err) {
+      const nowTs = Date.now();
+      detailFailures = [{
+        jobId: filteredNewJobs[0]?.id || '',
+        jobTitle: filteredNewJobs.length === 1 ? (filteredNewJobs[0]?.title || '') : `${filteredNewJobs.length} job baru`,
+        jobUrl: filteredNewJobs.length === 1 ? (filteredNewJobs[0]?.url || '') : '',
+        mode: settings.detailFetchMode || 'incognito',
+        reason: String(err?.message || err || 'Error tak terduga saat mengambil detail job.'),
+        isChallenge: false,
+        isRedirect: false,
+        isIncognitoNotAllowed: false,
+        redirectUrl: '',
+        attempts: 0,
+        startedAt: nowTs,
+        finishedAt: nowTs
+      }];
       // Fallback to My Feed data without failing the overall check
     }
+  }
+
+  if (detailFailures.length > 0) {
+    await logDetailScrapeFailures({
+      detailFailures,
+      targetCount: detailTargetCount,
+      settings,
+      tabMode
+    });
   }
 
   const supabaseSync = await syncCheckToSupabase({
