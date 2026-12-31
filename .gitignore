@@ -23,3 +23,13 @@ Thumbs.db
 skills-lock.json
 
 dashboard-plan/
+experience-cards/
+milestones/
+LOCAL_SEMANTIC_MATCHER_PLAN.md
+
+# Python semantic matcher local env & caches
+matcher/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+matcher-cache/
