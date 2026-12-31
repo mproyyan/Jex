@@ -216,10 +216,12 @@ export function formatTelegramJobMessage(job) {
       ? Math.round(Number(safeJob.semanticMatch.scorePercent))
       : Math.round(Number(safeJob.semanticMatch.score || 0) * 100);
     if (safeJob.semanticMatch.matched === true) {
-      const expText = safeJob.semanticMatch.bestExperience
-        ? ` — <i>${escapeHtml(truncateText(safeJob.semanticMatch.bestExperience, 120))}</i>`
-        : '';
-      prefixLines.push(`🎯 <b>Match: ${pct}%</b>${expText}`);
+      prefixLines.push(`🎯 <b>Match: ${pct}%</b>`);
+      if (safeJob.semanticMatch.bestExperience) {
+        prefixLines.push(
+          `🃏 <b>Card:</b> <i>${escapeHtml(truncateText(safeJob.semanticMatch.bestExperience, 280))}</i>`
+        );
+      }
     } else {
       prefixLines.push(`📊 <b>Score: ${pct}%</b>`);
     }

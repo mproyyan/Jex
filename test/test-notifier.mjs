@@ -314,7 +314,7 @@ const matchedJob = {
 };
 const { text: matchedHtml } = formatTelegramJobMessage(matchedJob);
 assert.ok(matchedHtml.includes('🎯 <b>Match: 84%</b>'));
-assert.ok(matchedHtml.includes('Built &lt;custom&gt; e-commerce &amp; stores with Laravel'));
+assert.ok(matchedHtml.includes('🃏 <b>Card:</b> <i>Built &lt;custom&gt; e-commerce &amp; stores with Laravel</i>'));
 
 const lowScoreJob = {
   ...job,
