@@ -1,4 +1,5 @@
 import { UPWORK_FEED_URL } from '../lib/logic.js';
+import { parseCardLines } from '../lib/semanticMatcher.js';
 
 const STATUS_LABELS = {
   idle: 'Standby',
@@ -60,13 +61,31 @@ const els = {
   notifySound: document.getElementById('notifySound'),
   telegramBotToken: document.getElementById('telegramBotToken'),
   telegramChatId: document.getElementById('telegramChatId'),
+  telegramMatchedBotToken: document.getElementById('telegramMatchedBotToken'),
+  telegramMatchedChatId: document.getElementById('telegramMatchedChatId'),
   telegramLogBotToken: document.getElementById('telegramLogBotToken'),
   telegramLogChatId: document.getElementById('telegramLogChatId'),
   webhookUrl: document.getElementById('webhookUrl'),
   testSoundBtn: document.getElementById('testSoundBtn'),
   testTelegramBtn: document.getElementById('testTelegramBtn'),
+  testTelegramMatchedBtn: document.getElementById('testTelegramMatchedBtn'),
   testTelegramLogBtn: document.getElementById('testTelegramLogBtn'),
   testWebhookBtn: document.getElementById('testWebhookBtn'),
+  semanticEnabled: document.getElementById('semanticEnabled'),
+  semanticFields: document.getElementById('semanticFields'),
+  semanticEndpoint: document.getElementById('semanticEndpoint'),
+  semanticThreshold: document.getElementById('semanticThreshold'),
+  semanticThresholdValue: document.getElementById('semanticThresholdValue'),
+  semanticFailOpen: document.getElementById('semanticFailOpen'),
+  semanticExperiences: document.getElementById('semanticExperiences'),
+  semanticExpCount: document.getElementById('semanticExpCount'),
+  semanticNegatives: document.getElementById('semanticNegatives'),
+  semanticNegCount: document.getElementById('semanticNegCount'),
+  testSemanticBtn: document.getElementById('testSemanticBtn'),
+  testMatchTitle: document.getElementById('testMatchTitle'),
+  testMatchDesc: document.getElementById('testMatchDesc'),
+  testMatchBtn: document.getElementById('testMatchBtn'),
+  testMatchResult: document.getElementById('testMatchResult'),
   supabaseEnabled: document.getElementById('supabaseEnabled'),
   supabaseFields: document.getElementById('supabaseFields'),
   supabaseIngestUrl: document.getElementById('supabaseIngestUrl'),
@@ -193,6 +212,15 @@ function createEl(tag, className, text) {
   return el;
 }
 
+function updateSemanticCounters() {
+  const thresholdPct = Number.parseInt(els.semanticThreshold.value, 10) || 70;
+  els.semanticThresholdValue.textContent = `${thresholdPct}%`;
+  const expCount = parseCardLines(els.semanticExperiences.value).length;
+  const negCount = parseCardLines(els.semanticNegatives.value).length;
+  els.semanticExpCount.textContent = `${expCount} kartu`;
+  els.semanticNegCount.textContent = `${negCount} kartu`;
+}
+
 function renderJobs(state) {
   const allJobs = Array.isArray(state?.latestJobs) ? state.latestJobs : [];
   const newSet = new Set(Array.isArray(state?.newJobIds) ? state.newJobIds : []);
@@ -218,6 +246,21 @@ function renderJobs(state) {
     // Badges row
     const badges = createEl('div', 'job-badges');
     if (newSet.has(job.id)) badges.appendChild(createEl('span', 'badge badge-new', 'BARU'));
+    if (job.semanticMatch && typeof job.semanticMatch.scorePercent === 'number') {
+      const isMatch = job.semanticMatch.matched === true;
+      const badgeText = isMatch
+        ? `🎯 ${job.semanticMatch.scorePercent}%`
+        : `${job.semanticMatch.scorePercent}%`;
+      const matchBadge = createEl(
+        'span',
+        `badge ${isMatch ? 'badge-match-high' : 'badge-match-low'}`,
+        badgeText
+      );
+      if (job.semanticMatch.bestExperience) {
+        matchBadge.title = job.semanticMatch.bestExperience;
+      }
+      badges.appendChild(matchBadge);
+    }
     if (job.isHiringNow) badges.appendChild(createEl('span', 'badge badge-hiring', 'Hiring Now'));
     if (job.isApplied) badges.appendChild(createEl('span', 'badge badge-applied', 'Applied'));
     const postedClock = job.postedAt ? `${job.postedAtExact === false ? '~' : ''}${formatClock(job.postedAt)}` : '';
@@ -309,9 +352,20 @@ function populateSettingsForm(settings) {
   els.notifySound.checked = Boolean(settings.notifySound);
   els.telegramBotToken.value = settings.telegramBotToken || '';
   els.telegramChatId.value = settings.telegramChatId || '';
+  els.telegramMatchedBotToken.value = settings.telegramMatchedBotToken || '';
+  els.telegramMatchedChatId.value = settings.telegramMatchedChatId || '';
   els.telegramLogBotToken.value = settings.telegramLogBotToken || '';
   els.telegramLogChatId.value = settings.telegramLogChatId || '';
   els.webhookUrl.value = settings.webhookUrl || '';
+  els.semanticEnabled.checked = Boolean(settings.semanticEnabled);
+  els.semanticFields.classList.toggle('hidden', !settings.semanticEnabled);
+  els.semanticEndpoint.value = settings.semanticEndpoint || 'http://matcher:8787';
+  const semPct = Math.round((Number(settings.semanticThreshold) || 0.70) * 100);
+  els.semanticThreshold.value = String(Math.min(95, Math.max(10, semPct)));
+  els.semanticFailOpen.checked = settings.semanticFailOpen !== false;
+  els.semanticExperiences.value = settings.semanticExperiences || '';
+  els.semanticNegatives.value = settings.semanticNegatives || '';
+  updateSemanticCounters();
   els.supabaseEnabled.checked = Boolean(settings.supabaseEnabled);
   els.supabaseFields.classList.toggle('hidden', !settings.supabaseEnabled);
   els.supabaseIngestUrl.value = settings.supabaseIngestUrl || '';
@@ -358,9 +412,17 @@ function readSettingsForm() {
     notifySound: els.notifySound.checked,
     telegramBotToken: els.telegramBotToken.value.trim(),
     telegramChatId: els.telegramChatId.value.trim(),
+    telegramMatchedBotToken: els.telegramMatchedBotToken.value.trim(),
+    telegramMatchedChatId: els.telegramMatchedChatId.value.trim(),
     telegramLogBotToken: els.telegramLogBotToken.value.trim(),
     telegramLogChatId: els.telegramLogChatId.value.trim(),
     webhookUrl: els.webhookUrl.value.trim(),
+    semanticEnabled: els.semanticEnabled.checked,
+    semanticEndpoint: els.semanticEndpoint.value.trim() || 'http://matcher:8787',
+    semanticThreshold: (Number.parseInt(els.semanticThreshold.value, 10) || 70) / 100,
+    semanticFailOpen: els.semanticFailOpen.checked,
+    semanticExperiences: els.semanticExperiences.value.trim(),
+    semanticNegatives: els.semanticNegatives.value.trim(),
     supabaseEnabled: els.supabaseEnabled.checked,
     supabaseIngestUrl: els.supabaseIngestUrl.value.trim(),
     supabaseIngestKey: els.supabaseIngestKey.value.trim(),
@@ -475,6 +537,14 @@ els.primeTimeEnabled.addEventListener('change', () => {
   els.primeTimeFields.classList.toggle('hidden', !els.primeTimeEnabled.checked);
 });
 
+els.semanticEnabled.addEventListener('change', () => {
+  els.semanticFields.classList.toggle('hidden', !els.semanticEnabled.checked);
+});
+
+els.semanticThreshold.addEventListener('input', updateSemanticCounters);
+els.semanticExperiences.addEventListener('input', updateSemanticCounters);
+els.semanticNegatives.addEventListener('input', updateSemanticCounters);
+
 els.supabaseEnabled.addEventListener('change', () => {
   els.supabaseFields.classList.toggle('hidden', !els.supabaseEnabled.checked);
 });
@@ -488,6 +558,13 @@ els.settingsForm.addEventListener('submit', async (e) => {
       const granted = await ensureOptionalHostPermission(nextSettings.webhookUrl, 'Webhook URL');
       if (!granted) {
         showFeedback('Izin domain webhook ditolak. URL tetap bisa dipakai jika Anda memberi izin.', true);
+        return;
+      }
+    }
+    if (nextSettings.semanticEnabled && nextSettings.semanticEndpoint) {
+      const granted = await ensureOptionalHostPermission(nextSettings.semanticEndpoint, 'Semantic Matcher URL');
+      if (!granted) {
+        showFeedback('Izin domain Semantic Matcher ditolak. Beri izin agar scoring lokal dapat berjalan.', true);
         return;
       }
     }
@@ -529,6 +606,93 @@ els.testTelegramBtn.addEventListener('click', async () => {
   });
   if (res?.ok && !res.skipped) showFeedback('Pesan test berhasil dikirim ke Telegram Bot Job!');
   else showFeedback(res?.error || 'Gagal mengirim ke Telegram.', true);
+});
+
+els.testTelegramMatchedBtn.addEventListener('click', async () => {
+  clearFeedback();
+  const res = await sendMessage({
+    type: 'TEST_TELEGRAM_MATCHED',
+    telegramMatchedBotToken: els.telegramMatchedBotToken.value.trim(),
+    telegramMatchedChatId: els.telegramMatchedChatId.value.trim()
+  });
+  if (res?.ok && !res.skipped) showFeedback('Pesan test berhasil dikirim ke Telegram Bot Matched Job!');
+  else showFeedback(res?.error || 'Gagal mengirim ke Telegram Bot Matched Job.', true);
+});
+
+els.testSemanticBtn.addEventListener('click', async () => {
+  clearFeedback();
+  const endpoint = els.semanticEndpoint.value.trim() || 'http://matcher:8787';
+  try {
+    const granted = await ensureOptionalHostPermission(endpoint, 'Semantic Matcher URL');
+    if (!granted) {
+      showFeedback('Izin host Semantic Matcher diperlukan sebelum mengirim test.', true);
+      return;
+    }
+    const res = await sendMessage({
+      type: 'TEST_SEMANTIC_MATCHER',
+      semanticEndpoint: endpoint
+    });
+    if (res?.ok) {
+      const h = res.health || {};
+      const modelInfo = [h.biEncoder, h.reranker].filter(Boolean).join(' + ');
+      showFeedback(`Matcher terhubung!${modelInfo ? ` (${modelInfo})` : ''}`);
+    } else {
+      showFeedback(res?.error || 'Gagal terhubung ke Semantic Matcher.', true);
+    }
+  } catch (err) {
+    showFeedback(String(err?.message || err), true);
+  }
+});
+
+els.testMatchBtn.addEventListener('click', async () => {
+  clearFeedback();
+  els.testMatchResult.classList.remove('hidden', 'is-error');
+  const title = els.testMatchTitle.value.trim();
+  const description = els.testMatchDesc.value.trim();
+  if (!title && !description) {
+    els.testMatchResult.textContent = 'Isi judul atau deskripsi job contoh terlebih dahulu.';
+    els.testMatchResult.classList.add('is-error');
+    return;
+  }
+  const endpoint = els.semanticEndpoint.value.trim() || 'http://matcher:8787';
+  try {
+    const granted = await ensureOptionalHostPermission(endpoint, 'Semantic Matcher URL');
+    if (!granted) {
+      els.testMatchResult.textContent = 'Izin host Semantic Matcher diperlukan.';
+      els.testMatchResult.classList.add('is-error');
+      return;
+    }
+    els.testMatchResult.textContent = 'Menghitung skor...';
+    const res = await sendMessage({
+      type: 'TEST_SEMANTIC_PAIR',
+      semanticEndpoint: endpoint,
+      semanticThreshold: (Number.parseInt(els.semanticThreshold.value, 10) || 70) / 100,
+      semanticExperiences: els.semanticExperiences.value.trim(),
+      semanticNegatives: els.semanticNegatives.value.trim(),
+      title,
+      description
+    });
+    if (!res?.ok || !res.result) {
+      els.testMatchResult.textContent = res?.error || 'Gagal menjalankan test match.';
+      els.testMatchResult.classList.add('is-error');
+      return;
+    }
+    const r = res.result;
+    const route = r.matched ? 'Bot Matched Job' : 'Bot Job Reguler';
+    const s2Text = typeof r.stage2Score === 'number' ? r.stage2Score.toFixed(2) : '-';
+    const parts = [
+      `Skor: ${r.scorePercent}% → ${route}`,
+      `Stage1: ${Number(r.stage1Score || 0).toFixed(2)} | Stage2: ${s2Text} | NegP: ${Number(r.negativePenalty || 0).toFixed(2)}`
+    ];
+    if (r.bestExperience) {
+      parts.push(`Card: ${r.bestExperience}`);
+    }
+    els.testMatchResult.textContent = parts.join('\n');
+    els.testMatchResult.style.whiteSpace = 'pre-line';
+  } catch (err) {
+    els.testMatchResult.textContent = String(err?.message || err);
+    els.testMatchResult.classList.add('is-error');
+  }
 });
 
 els.testTelegramLogBtn.addEventListener('click', async () => {
