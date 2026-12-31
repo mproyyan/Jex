@@ -321,6 +321,10 @@ export const DEFAULT_SETTINGS = {
   semanticExperiences: '',
   semanticNegatives: '',
   semanticFailOpen: true,
+  semanticRequirePaymentVerified: true,
+  semanticRequireClientReview: true,
+  semanticRequireClientSpent: true,
+  semanticRequireClientHireRate: true,
   supabaseEnabled: false,
   supabaseIngestUrl: '',
   supabaseIngestKey: '',
@@ -440,6 +444,10 @@ export function mergeSettings(partial) {
   merged.semanticExperiences = String(merged.semanticExperiences || '').trim();
   merged.semanticNegatives = String(merged.semanticNegatives || '').trim();
   merged.semanticFailOpen = Boolean(merged.semanticFailOpen);
+  merged.semanticRequirePaymentVerified = Boolean(merged.semanticRequirePaymentVerified);
+  merged.semanticRequireClientReview = Boolean(merged.semanticRequireClientReview);
+  merged.semanticRequireClientSpent = Boolean(merged.semanticRequireClientSpent);
+  merged.semanticRequireClientHireRate = Boolean(merged.semanticRequireClientHireRate);
   merged.supabaseEnabled = Boolean(merged.supabaseEnabled);
   merged.supabaseIngestUrl = String(merged.supabaseIngestUrl || '').trim();
   merged.supabaseIngestKey = String(merged.supabaseIngestKey || '').trim();
@@ -502,6 +510,67 @@ export function matchesFilters(job, settings) {
     return includes.some((kw) => haystack.includes(kw));
   }
 
+  return true;
+}
+
+export function hasClientReview(job) {
+  if (!job) return false;
+  const rating = Number.parseFloat(String(job.clientRating ?? '').trim());
+  if (Number.isFinite(rating) && rating > 0) {
+    return true;
+  }
+  const reviewsText = String(job.clientReviewsText || '').trim();
+  if (reviewsText) {
+    const ofMatch = reviewsText.match(/of\s+([\d,]+)\s+review/i);
+    if (ofMatch) {
+      const count = Number.parseInt(ofMatch[1].replace(/,/g, ''), 10);
+      if (Number.isFinite(count) && count > 0) return true;
+    }
+    const directMatch = reviewsText.match(/([\d,]+)\s+review/i);
+    if (directMatch) {
+      const count = Number.parseInt(directMatch[1].replace(/,/g, ''), 10);
+      if (Number.isFinite(count) && count > 0) return true;
+    }
+  }
+  return false;
+}
+
+export function hasClientTotalSpent(job) {
+  if (!job) return false;
+  const raw = String(job.clientTotalSpent || '').trim();
+  if (!raw) return false;
+  const match = raw.match(/\$\s*([\d,.]+)/);
+  if (!match) return false;
+  const num = Number.parseFloat(match[1].replace(/,/g, ''));
+  return Number.isFinite(num) && num > 0;
+}
+
+export function hasClientHireRate(job) {
+  if (!job) return false;
+  const raw = String(job.clientHireRate || '').trim();
+  if (!raw) return false;
+  const match = raw.match(/(\d+(?:\.\d+)?)\s*%/);
+  if (!match) return false;
+  const pct = Number.parseFloat(match[1]);
+  return Number.isFinite(pct) && pct > 0;
+}
+
+export function passesSemanticPreFilter(job, settings) {
+  if (!job) return false;
+  const cfg = settings || DEFAULT_SETTINGS;
+
+  if (cfg.semanticRequirePaymentVerified && job.paymentVerified !== true) {
+    return false;
+  }
+  if (cfg.semanticRequireClientReview && !hasClientReview(job)) {
+    return false;
+  }
+  if (cfg.semanticRequireClientSpent && !hasClientTotalSpent(job)) {
+    return false;
+  }
+  if (cfg.semanticRequireClientHireRate && !hasClientHireRate(job)) {
+    return false;
+  }
   return true;
 }
 

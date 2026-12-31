@@ -17,6 +17,9 @@ import {
   getCandidateRecoveryTabIds,
   getRedirectRetryDelaySeconds,
   getRetryDelaySeconds,
+  hasClientHireRate,
+  hasClientReview,
+  hasClientTotalSpent,
   isJobDetailUrl,
   isMyFeedUrl,
   isUpworkDomainUrl,
@@ -26,6 +29,7 @@ import {
   mergeJobWithDetail,
   mergeSettings,
   parsePostedRelativeMs,
+  passesSemanticPreFilter,
   pruneSeenMap,
   removeTrackedTabId,
   resolvePostedTimestamp
@@ -548,5 +552,58 @@ assert.equal(sSem.semanticFailOpen, false);
 
 assert.equal(mergeSettings({ semanticThreshold: 0.01 }).semanticThreshold, 0.10);
 assert.equal(mergeSettings({ semanticThreshold: 'abc' }).semanticThreshold, 0.70);
+
+// Semantic pre-filter defaults & client quality helpers
+assert.equal(DEFAULT_SETTINGS.semanticRequirePaymentVerified, true);
+assert.equal(DEFAULT_SETTINGS.semanticRequireClientReview, true);
+assert.equal(DEFAULT_SETTINGS.semanticRequireClientSpent, true);
+assert.equal(DEFAULT_SETTINGS.semanticRequireClientHireRate, true);
+
+const sPreOff = mergeSettings({
+  semanticRequirePaymentVerified: false,
+  semanticRequireClientReview: false,
+  semanticRequireClientSpent: false,
+  semanticRequireClientHireRate: false
+});
+assert.equal(sPreOff.semanticRequirePaymentVerified, false);
+assert.equal(sPreOff.semanticRequireClientReview, false);
+assert.equal(sPreOff.semanticRequireClientSpent, false);
+assert.equal(sPreOff.semanticRequireClientHireRate, false);
+
+assert.equal(hasClientReview({ clientRating: '4.9' }), true);
+assert.equal(hasClientReview({ clientReviewsText: '4.99 of 1,639 reviews' }), true);
+assert.equal(hasClientReview({ clientReviewsText: '3 reviews' }), true);
+assert.equal(hasClientReview({ clientRating: '0', clientReviewsText: '0 reviews' }), false);
+assert.equal(hasClientReview({ clientRating: null, clientReviewsText: '' }), false);
+
+assert.equal(hasClientTotalSpent({ clientTotalSpent: '$8K total spent' }), true);
+assert.equal(hasClientTotalSpent({ clientTotalSpent: '$1,200+ spent' }), true);
+assert.equal(hasClientTotalSpent({ clientTotalSpent: '$0 spent' }), false);
+assert.equal(hasClientTotalSpent({ clientTotalSpent: '' }), false);
+
+assert.equal(hasClientHireRate({ clientHireRate: '60% hire rate, 2 open jobs' }), true);
+assert.equal(hasClientHireRate({ clientHireRate: '100% hire rate' }), true);
+assert.equal(hasClientHireRate({ clientHireRate: '0% hire rate' }), false);
+assert.equal(hasClientHireRate({ clientHireRate: '' }), false);
+
+const qualifiedJob = {
+  paymentVerified: true,
+  clientRating: '4.9',
+  clientReviewsText: '4.9 of 12 reviews',
+  clientTotalSpent: '$8K total spent',
+  clientHireRate: '60% hire rate, 2 open jobs'
+};
+assert.equal(passesSemanticPreFilter(qualifiedJob, DEFAULT_SETTINGS), true);
+assert.equal(passesSemanticPreFilter({ ...qualifiedJob, paymentVerified: false }, DEFAULT_SETTINGS), false);
+assert.equal(passesSemanticPreFilter({ ...qualifiedJob, clientRating: null, clientReviewsText: '' }, DEFAULT_SETTINGS), false);
+assert.equal(passesSemanticPreFilter({ ...qualifiedJob, clientTotalSpent: '$0 spent' }, DEFAULT_SETTINGS), false);
+assert.equal(passesSemanticPreFilter({ ...qualifiedJob, clientHireRate: '0% hire rate' }, DEFAULT_SETTINGS), false);
+assert.equal(
+  passesSemanticPreFilter(
+    { paymentVerified: false, clientRating: null, clientTotalSpent: '$0', clientHireRate: '0%' },
+    sPreOff
+  ),
+  true
+);
 
 console.log('ALL logic tests passed!');
