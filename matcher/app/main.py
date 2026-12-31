@@ -96,6 +96,7 @@ def create_app(scorer: SemanticScorer | None = None) -> FastAPI:
             negativePenaltyWeight=payload.negativePenaltyWeight,
             negativeTrigger=payload.negativeTrigger,
             stage1Floor=payload.stage1Floor,
+            rerankerLogitShift=payload.rerankerLogitShift,
             skillBonusWeight=payload.skillBonusWeight,
             enableReranker=payload.enableReranker,
             topK=payload.topK,

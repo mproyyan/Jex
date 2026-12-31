@@ -278,7 +278,7 @@ class SemanticScorer:
             if len(raw_logits) == len(top_pairs):
                 best_prob = -1.0
                 for (c_idx, e_idx, _), logit in zip(top_pairs, raw_logits):
-                    prob = sigmoid(float(logit))
+                    prob = sigmoid(float(logit) + profile.rerankerLogitShift)
                     if prob > best_prob:
                         best_prob = prob
                         best_c_idx = c_idx

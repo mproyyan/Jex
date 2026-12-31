@@ -216,28 +216,23 @@ const vm = require('vm');
 const root = process.argv[1];
 const testParserPath = path.join(root, 'test', 'test-parser.mjs');
 const src = fs.readFileSync(testParserPath, 'utf8');
+const startIdx = src.indexOf('const VOID_TAGS');
 const cutIdx = src.indexOf('const doc = buildDom');
-if (cutIdx === -1) {
+if (startIdx === -1 || cutIdx === -1) {
   console.log('[]');
   process.exit(0);
 }
-// Extract helper DOM builder from test-parser.mjs without executing assertions.
-const header = src.slice(0, cutIdx)
-  .replace(/^import .*;$/gm, '')
-  .replace(/const __dirname = .*;/, '')
-  .replace(/const rootDir = .*;/, '')
-  .replace(/const html = .*;/, '')
-  .replace(/const parserCode = .*;/, '');
+const domCode = src.slice(startIdx, cutIdx).replace(/vm\.runInContext\(parserCode,\s*sandbox\);?/g, '');
 const parserCode = fs.readFileSync(path.join(root, 'extension/lib/parser.js'), 'utf8');
 const sandbox = { console: { log() {}, error() {}, warn() {} } };
 vm.createContext(sandbox);
 vm.runInContext(parserCode, sandbox);
-const domHelpers = vm.runInContext(header + '\n;({ buildDom })', sandbox);
+const buildDom = new Function(`${domCode}\nreturn buildDom;`)();
 const out = [];
 const examplePath = path.join(root, 'example.html');
 if (fs.existsSync(examplePath)) {
   const feedHtml = fs.readFileSync(examplePath, 'utf8');
-  const feedDoc = domHelpers.buildDom(feedHtml);
+  const feedDoc = buildDom(feedHtml);
   const jobs = JSON.parse(JSON.stringify(sandbox.UpworkFeedParser.extractJobsFromDocument(feedDoc) || []));
   for (const j of jobs) {
     out.push({
@@ -253,7 +248,7 @@ if (fs.existsSync(examplePath)) {
 const detailPath = path.join(root, 'upwork-job.html');
 if (fs.existsSync(detailPath)) {
   const dHtml = fs.readFileSync(detailPath, 'utf8');
-  const dDoc = domHelpers.buildDom(dHtml);
+  const dDoc = buildDom(dHtml);
   const dj = JSON.parse(JSON.stringify(sandbox.UpworkFeedParser.extractJobDetailFromJobPage(dDoc) || null));
   if (dj && dj.title) {
     out.push({
@@ -322,9 +317,10 @@ def run_for_reranker(
         experiences=experiences,
         negatives=negatives,
         threshold=0.70,
-        negativePenaltyWeight=0.50,
-        negativeTrigger=0.55,
+        negativePenaltyWeight=0.80,
+        negativeTrigger=0.70,
         stage1Floor=0.35,
+        rerankerLogitShift=1.0,
         skillBonusWeight=0.05,
         enableReranker=True,
         topK=3,

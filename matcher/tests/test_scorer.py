@@ -151,6 +151,7 @@ def test_stage2_reranker_picks_highest_sigmoid_pair_and_applies_skill_bonus() ->
             "Built custom e-commerce websites using Laravel.",
         ],
         threshold=0.70,
+        rerankerLogitShift=0.0,
         skillBonusWeight=0.05,
         topK=2,
     )
@@ -177,8 +178,9 @@ def test_negative_penalty_only_triggers_above_threshold() -> None:
     profile = ProfileInput(
         experiences=["Built custom e-commerce websites using Laravel."],
         negatives=["Figma-only UI/UX mockups and logo design."],
-        negativeTrigger=0.55,
+        negativeTrigger=0.70,
         negativePenaltyWeight=0.80,
+        rerankerLogitShift=0.0,
         threshold=0.70,
     )
     design_job = JobInput(
