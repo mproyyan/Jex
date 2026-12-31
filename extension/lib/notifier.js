@@ -211,14 +211,18 @@ export function formatTelegramJobMessage(job) {
       ? '🔥 <b>HIRING NOW</b> • 🆕 <b>Job Baru Upwork</b>'
       : '🆕 <b>Job Baru Upwork</b>'
   );
-  if (safeJob.semanticMatch?.matched === true) {
+  if (safeJob.semanticMatch && typeof safeJob.semanticMatch === 'object') {
     const pct = Number.isFinite(Number(safeJob.semanticMatch.scorePercent))
       ? Math.round(Number(safeJob.semanticMatch.scorePercent))
       : Math.round(Number(safeJob.semanticMatch.score || 0) * 100);
-    const expText = safeJob.semanticMatch.bestExperience
-      ? ` — <i>${escapeHtml(truncateText(safeJob.semanticMatch.bestExperience, 120))}</i>`
-      : '';
-    prefixLines.push(`🎯 <b>Match: ${pct}%</b>${expText}`);
+    if (safeJob.semanticMatch.matched === true) {
+      const expText = safeJob.semanticMatch.bestExperience
+        ? ` — <i>${escapeHtml(truncateText(safeJob.semanticMatch.bestExperience, 120))}</i>`
+        : '';
+      prefixLines.push(`🎯 <b>Match: ${pct}%</b>${expText}`);
+    } else {
+      prefixLines.push(`📊 <b>Score: ${pct}%</b>`);
+    }
   }
   prefixLines.push('');
   prefixLines.push(`<b>${escapeHtml(safeJob.title || 'Untitled Job')}</b>`);

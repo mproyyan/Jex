@@ -322,6 +322,11 @@ const lowScoreJob = {
 };
 const { text: lowScoreHtml } = formatTelegramJobMessage(lowScoreJob);
 assert.equal(lowScoreHtml.includes('🎯 <b>Match:'), false);
+assert.ok(lowScoreHtml.includes('📊 <b>Score: 35%</b>'));
+
+const { text: unscoredHtml } = formatTelegramJobMessage(job);
+assert.equal(unscoredHtml.includes('🎯 <b>Match:'), false);
+assert.equal(unscoredHtml.includes('📊 <b>Score:'), false);
 
 // Exclusive split routing tests
 const routingSettings = {
@@ -362,6 +367,7 @@ try {
   assert.equal(regCalls.length, 1);
   assert.ok(matchCalls[0].body.text.includes('Match: 84%'));
   assert.equal(regCalls[0].body.text.includes('Match:'), false);
+  assert.ok(regCalls[0].body.text.includes('Score: 35%'));
 
   // 2) Matched-only batch does NOT call Regular Bot
   calls.length = 0;
