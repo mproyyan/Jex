@@ -2,10 +2,12 @@ import assert from 'node:assert/strict';
 import { formatTimeHMS } from '../extension/lib/logic.js';
 import {
   MAX_TELEGRAM_MESSAGE_LEN,
+  dispatchAlerts,
   formatDetailFailureNotice,
   formatTelegramJobMessage,
   formatTelegramSystemNotice,
-  getTelegramRenderedLength
+  getTelegramRenderedLength,
+  partitionJobsBySemanticMatch
 } from '../extension/lib/notifier.js';
 
 const longDesc = 'Build a resilient API & UI <system> for our team. '.repeat(20);
@@ -299,5 +301,90 @@ const exactEmojiMsg = formatTelegramJobMessage({ title: 'Emoji Cut Test', descri
 assert.ok(getTelegramRenderedLength(exactEmojiMsg.text) <= MAX_TELEGRAM_MESSAGE_LEN);
 assert.ok(!/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(exactEmojiMsg.text));
 assert.ok(exactEmojiMsg.text.includes('…</blockquote>'));
+
+// Semantic match header formatting (only when matched === true)
+const matchedJob = {
+  ...job,
+  semanticMatch: {
+    score: 0.84,
+    scorePercent: 84,
+    matched: true,
+    bestExperience: 'Built <custom> e-commerce & stores with Laravel'
+  }
+};
+const { text: matchedHtml } = formatTelegramJobMessage(matchedJob);
+assert.ok(matchedHtml.includes('🎯 <b>Match: 84%</b>'));
+assert.ok(matchedHtml.includes('Built &lt;custom&gt; e-commerce &amp; stores with Laravel'));
+
+const lowScoreJob = {
+  ...job,
+  semanticMatch: { score: 0.35, scorePercent: 35, matched: false, bestExperience: 'Ignored card' }
+};
+const { text: lowScoreHtml } = formatTelegramJobMessage(lowScoreJob);
+assert.equal(lowScoreHtml.includes('🎯 <b>Match:'), false);
+
+// Exclusive split routing tests
+const routingSettings = {
+  notifyDesktop: false,
+  notifySound: false,
+  webhookUrl: '',
+  semanticEnabled: true,
+  telegramBotToken: 'REG_TOKEN',
+  telegramChatId: 'REG_CHAT',
+  telegramMatchedBotToken: 'MATCH_TOKEN',
+  telegramMatchedChatId: 'MATCH_CHAT'
+};
+const split = partitionJobsBySemanticMatch([matchedJob, lowScoreJob], routingSettings);
+assert.equal(split.matchedJobs.length, 1);
+assert.equal(split.regularJobs.length, 1);
+
+const fallbackSplit = partitionJobsBySemanticMatch([matchedJob, lowScoreJob], {
+  ...routingSettings,
+  telegramMatchedBotToken: ''
+});
+assert.equal(fallbackSplit.matchedJobs.length, 0);
+assert.equal(fallbackSplit.regularJobs.length, 2);
+
+const origFetch = globalThis.fetch;
+try {
+  // 1) Mixed batch routes exclusively to respective bots
+  const calls = [];
+  globalThis.fetch = async (url, opts) => {
+    calls.push({ url, body: JSON.parse(opts.body) });
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const mixedRes = await dispatchAlerts([matchedJob, lowScoreJob], routingSettings);
+  assert.equal(mixedRes.telegramMatched.ok, true);
+  assert.equal(mixedRes.telegram.ok, true);
+  const matchCalls = calls.filter((c) => c.url.includes('botMATCH_TOKEN'));
+  const regCalls = calls.filter((c) => c.url.includes('botREG_TOKEN'));
+  assert.equal(matchCalls.length, 1);
+  assert.equal(regCalls.length, 1);
+  assert.ok(matchCalls[0].body.text.includes('Match: 84%'));
+  assert.equal(regCalls[0].body.text.includes('Match:'), false);
+
+  // 2) Matched-only batch does NOT call Regular Bot
+  calls.length = 0;
+  const matchedOnlyRes = await dispatchAlerts([matchedJob], routingSettings);
+  assert.equal(matchedOnlyRes.telegramMatched.ok, true);
+  assert.equal(matchedOnlyRes.telegram, undefined);
+  assert.equal(calls.every((c) => c.url.includes('botMATCH_TOKEN')), true);
+
+  // 3) Regular-only / fail-open batch does NOT call Matched Bot
+  calls.length = 0;
+  const regOnlyRes = await dispatchAlerts([lowScoreJob, job], routingSettings);
+  assert.equal(regOnlyRes.telegramMatched, undefined);
+  assert.equal(regOnlyRes.telegram.ok, true);
+  assert.equal(calls.every((c) => c.url.includes('botREG_TOKEN')), true);
+
+  // 4) Unconfigured Matched Bot falls back to Regular Bot
+  calls.length = 0;
+  const fbRes = await dispatchAlerts([matchedJob], { ...routingSettings, telegramMatchedChatId: '' });
+  assert.equal(fbRes.telegramMatched, undefined);
+  assert.equal(fbRes.telegram.ok, true);
+  assert.equal(calls.every((c) => c.url.includes('botREG_TOKEN')), true);
+} finally {
+  globalThis.fetch = origFetch;
+}
 
 console.log('ALL notifier tests passed!');

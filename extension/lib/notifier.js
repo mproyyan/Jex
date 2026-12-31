@@ -179,6 +179,29 @@ function truncateText(text, maxLen) {
   return `${clean.slice(0, cut).trimEnd()}…`;
 }
 
+export function partitionJobsBySemanticMatch(jobs, settings) {
+  const safeJobs = Array.isArray(jobs) ? jobs : [];
+  const canRouteMatched = Boolean(
+    settings?.semanticEnabled &&
+    settings?.telegramMatchedBotToken &&
+    settings?.telegramMatchedChatId
+  );
+  if (!canRouteMatched) {
+    return { matchedJobs: [], regularJobs: safeJobs };
+  }
+
+  const matchedJobs = [];
+  const regularJobs = [];
+  for (const job of safeJobs) {
+    if (job?.semanticMatch?.matched === true) {
+      matchedJobs.push(job);
+    } else {
+      regularJobs.push(job);
+    }
+  }
+  return { matchedJobs, regularJobs };
+}
+
 export function formatTelegramJobMessage(job) {
   const safeJob = job || {};
   const prefixLines = [];
@@ -188,6 +211,15 @@ export function formatTelegramJobMessage(job) {
       ? '🔥 <b>HIRING NOW</b> • 🆕 <b>Job Baru Upwork</b>'
       : '🆕 <b>Job Baru Upwork</b>'
   );
+  if (safeJob.semanticMatch?.matched === true) {
+    const pct = Number.isFinite(Number(safeJob.semanticMatch.scorePercent))
+      ? Math.round(Number(safeJob.semanticMatch.scorePercent))
+      : Math.round(Number(safeJob.semanticMatch.score || 0) * 100);
+    const expText = safeJob.semanticMatch.bestExperience
+      ? ` — <i>${escapeHtml(truncateText(safeJob.semanticMatch.bestExperience, 120))}</i>`
+      : '';
+    prefixLines.push(`🎯 <b>Match: ${pct}%</b>${expText}`);
+  }
   prefixLines.push('');
   prefixLines.push(`<b>${escapeHtml(safeJob.title || 'Untitled Job')}</b>`);
 
@@ -740,9 +772,27 @@ export async function dispatchAlerts(newJobs, settings) {
     results.sound = await playAlertSound();
   }
 
-  if (settings.telegramBotToken && settings.telegramChatId) {
+  const { matchedJobs, regularJobs } = partitionJobsBySemanticMatch(newJobs, settings);
+
+  if (matchedJobs.length > 0) {
     try {
-      results.telegram = await sendTelegramAlert(newJobs, settings.telegramBotToken, settings.telegramChatId);
+      results.telegramMatched = await sendTelegramAlert(
+        matchedJobs,
+        settings.telegramMatchedBotToken,
+        settings.telegramMatchedChatId
+      );
+    } catch (err) {
+      results.telegramMatched = { ok: false, error: String(err?.message || err) };
+    }
+  }
+
+  if (regularJobs.length > 0 && settings.telegramBotToken && settings.telegramChatId) {
+    try {
+      results.telegram = await sendTelegramAlert(
+        regularJobs,
+        settings.telegramBotToken,
+        settings.telegramChatId
+      );
     } catch (err) {
       results.telegram = { ok: false, error: String(err?.message || err) };
     }
