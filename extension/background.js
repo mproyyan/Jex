@@ -34,6 +34,12 @@ import {
   showSystemDesktopNotification
 } from './lib/notifier.js';
 import {
+  isSemanticConfigured,
+  scoreJobsWithMatcher,
+  testMatcherConnection,
+  testSinglePair
+} from './lib/semanticMatcher.js';
+import {
   buildDetailFailureRunLog,
   enqueueFailedJobs,
   flushSupabaseQueue,
@@ -1288,6 +1294,31 @@ async function completeSuccessfulCheck({
     prevSyncAt: currentState.lastSupabaseSyncAt ?? null
   });
 
+  // Semantic scoring runs strictly AFTER syncCheckToSupabase() so Supabase payloads stay 100% untouched.
+  if (!wasBaseline && filteredNewJobs.length > 0 && isSemanticConfigured(settings)) {
+    const semanticRes = await scoreJobsWithMatcher(filteredNewJobs, settings);
+    if (semanticRes.ok && !semanticRes.skipped) {
+      filteredNewJobs = semanticRes.jobsWithMatch;
+      const scoredMap = new Map(filteredNewJobs.map((j) => [j.id, j]));
+      scrapedJobs = scrapedJobs.map((job) => scoredMap.get(job.id) || job);
+    } else if (!semanticRes.ok && settings.telegramLogBotToken && settings.telegramLogChatId) {
+      const failAction = settings.semanticFailOpen
+        ? 'Notifikasi tetap dikirim ke Bot Job Reguler (fail-open).'
+        : 'Pengecekan semantic dilewati untuk run ini.';
+      await sendTelegramSystemNotice(
+        '⚠️ Semantic Matcher Tidak Terjangkau',
+        [
+          `Error: ${semanticRes.error}`,
+          failAction,
+          `Waktu: ${formatTimeHMS(Date.now())}`
+        ],
+        settings.telegramLogBotToken,
+        settings.telegramLogChatId,
+        UPWORK_FEED_URL
+      ).catch(() => {});
+    }
+  }
+
   const newIdSet = new Set(filteredNewJobs.map((j) => j.id));
 
   const prevNewIds = new Set(currentState.newJobIds || []);
@@ -1826,6 +1857,59 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           token,
           chatId,
           UPWORK_FEED_URL
+        );
+      }
+
+      case 'TEST_TELEGRAM_MATCHED': {
+        const settings = await getSettings();
+        const token = message.telegramMatchedBotToken ?? settings.telegramMatchedBotToken;
+        const chatId = message.telegramMatchedChatId ?? settings.telegramMatchedChatId;
+        const thresholdPct = Math.round((settings.semanticThreshold ?? 0.70) * 100);
+        const sample = [{
+          id: 'test-telegram-matched',
+          title: 'Test Job Match — Upwork Feed Radar',
+          url: UPWORK_FEED_URL,
+          budget: 'Fixed-price: $1,500',
+          experienceLevel: 'Intermediate',
+          projectType: 'One-time project',
+          locationScope: 'Worldwide',
+          postedText: 'Posted just now',
+          description: `Ini adalah pesan uji coba untuk Bot Matched Job (score >= ${thresholdPct}%).`,
+          paymentVerified: true,
+          skills: ['Laravel', 'Web Development', 'E-Commerce'],
+          semanticMatch: {
+            score: 0.84,
+            scorePercent: 84,
+            matched: true,
+            bestExperience: 'Built custom e-commerce websites and online storefronts for selling physical brand products using PHP Laravel, Vue, TypeScript, and Tailwind CSS.'
+          },
+          detailFetched: true
+        }];
+        return await sendTelegramAlert(sample, token, chatId);
+      }
+
+      case 'TEST_SEMANTIC_MATCHER': {
+        const settings = await getSettings();
+        const endpoint = message.semanticEndpoint ?? settings.semanticEndpoint;
+        return await testMatcherConnection(endpoint);
+      }
+
+      case 'TEST_SEMANTIC_PAIR': {
+        const settings = await getSettings();
+        const merged = mergeSettings({
+          ...settings,
+          semanticEndpoint: message.semanticEndpoint ?? settings.semanticEndpoint,
+          semanticThreshold: message.semanticThreshold ?? settings.semanticThreshold,
+          semanticExperiences: message.semanticExperiences ?? settings.semanticExperiences,
+          semanticNegatives: message.semanticNegatives ?? settings.semanticNegatives
+        });
+        return await testSinglePair(
+          {
+            title: message.title,
+            description: message.description,
+            skills: message.skills
+          },
+          merged
         );
       }
 
