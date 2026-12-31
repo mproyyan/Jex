@@ -19,6 +19,7 @@ import {
   matchesFilters,
   mergeJobWithDetail,
   mergeSettings,
+  passesSemanticPreFilter,
   pruneSeenMap,
   removeTrackedTabId,
   resolvePostedTimestamp
@@ -1296,26 +1297,29 @@ async function completeSuccessfulCheck({
 
   // Semantic scoring runs strictly AFTER syncCheckToSupabase() so Supabase payloads stay 100% untouched.
   if (!wasBaseline && filteredNewJobs.length > 0 && isSemanticConfigured(settings)) {
-    const semanticRes = await scoreJobsWithMatcher(filteredNewJobs, settings);
-    if (semanticRes.ok && !semanticRes.skipped) {
-      filteredNewJobs = semanticRes.jobsWithMatch;
-      const scoredMap = new Map(filteredNewJobs.map((j) => [j.id, j]));
-      scrapedJobs = scrapedJobs.map((job) => scoredMap.get(job.id) || job);
-    } else if (!semanticRes.ok && settings.telegramLogBotToken && settings.telegramLogChatId) {
-      const failAction = settings.semanticFailOpen
-        ? 'Notifikasi tetap dikirim ke Bot Job Reguler (fail-open).'
-        : 'Pengecekan semantic dilewati untuk run ini.';
-      await sendTelegramSystemNotice(
-        '⚠️ Semantic Matcher Tidak Terjangkau',
-        [
-          `Error: ${semanticRes.error}`,
-          failAction,
-          `Waktu: ${formatTimeHMS(Date.now())}`
-        ],
-        settings.telegramLogBotToken,
-        settings.telegramLogChatId,
-        UPWORK_FEED_URL
-      ).catch(() => {});
+    const matcherEligibleJobs = filteredNewJobs.filter((job) => passesSemanticPreFilter(job, settings));
+    if (matcherEligibleJobs.length > 0) {
+      const semanticRes = await scoreJobsWithMatcher(matcherEligibleJobs, settings);
+      if (semanticRes.ok && !semanticRes.skipped) {
+        const scoredMap = new Map(semanticRes.jobsWithMatch.map((j) => [j.id, j]));
+        filteredNewJobs = filteredNewJobs.map((job) => scoredMap.get(job.id) || job);
+        scrapedJobs = scrapedJobs.map((job) => scoredMap.get(job.id) || job);
+      } else if (!semanticRes.ok && settings.telegramLogBotToken && settings.telegramLogChatId) {
+        const failAction = settings.semanticFailOpen
+          ? 'Notifikasi tetap dikirim ke Bot Job Reguler (fail-open).'
+          : 'Pengecekan semantic dilewati untuk run ini.';
+        await sendTelegramSystemNotice(
+          '⚠️ Semantic Matcher Tidak Terjangkau',
+          [
+            `Error: ${semanticRes.error}`,
+            failAction,
+            `Waktu: ${formatTimeHMS(Date.now())}`
+          ],
+          settings.telegramLogBotToken,
+          settings.telegramLogChatId,
+          UPWORK_FEED_URL
+        ).catch(() => {});
+      }
     }
   }
 
