@@ -284,3 +284,61 @@ def test_fastapi_endpoints() -> None:
     pair_body = pair_resp.json()
     assert pair_body["id"] == "test-pair"
     assert pair_body["matched"] is True
+
+
+def test_default_profile_fallback_and_request_override(tmp_path) -> None:
+    import json
+
+    from app.profile_loader import load_default_profile
+
+    missing = tmp_path / "does-not-exist.json"
+    assert load_default_profile(str(missing)) == ([], [])
+    assert load_default_profile(None) == ([], [])
+
+    profile_file = tmp_path / "profile.json"
+    profile_file.write_text(
+        json.dumps(
+            {
+                "experiences": ["Built custom e-commerce websites using Laravel.", "  "],
+                "negatives": ["Figma-only UI/UX mockups."],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    fake_scorer = SemanticScorer(
+        bi_encoder_model="fake-bi",
+        reranker_model="fake-ce",
+        embedder=FakeEmbedder(),
+        reranker=FakeReranker(default_logit=2.0),
+    )
+    client = TestClient(create_app(fake_scorer, default_profile_path=str(profile_file)))
+
+    # Request omits experiences and negatives -> falls back to profile.json
+    fallback_resp = client.post(
+        "/score",
+        json={
+            "jobs": [{"id": "fb-1", "title": "Website for selling glasses"}],
+            "profile": {"experiences": [], "negatives": [], "rerankerLogitShift": 0.0},
+        },
+    )
+    assert fallback_resp.status_code == 200
+    fb = fallback_resp.json()["results"][0]
+    assert fb["matched"] is True
+    assert fb["bestExperience"] == "Built custom e-commerce websites using Laravel."
+
+    # Request supplies experiences -> overrides profile.json
+    override_resp = client.post(
+        "/score",
+        json={
+            "jobs": [{"id": "ov-1", "title": "Build iOS SwiftUI app"}],
+            "profile": {
+                "experiences": ["Built native iOS apps using SwiftUI."],
+                "negatives": [],
+                "rerankerLogitShift": 0.0,
+            },
+        },
+    )
+    assert override_resp.status_code == 200
+    ov = override_resp.json()["results"][0]
+    assert ov["bestExperience"] == "Built native iOS apps using SwiftUI."

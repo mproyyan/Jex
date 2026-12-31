@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from app.profile_loader import load_default_profile
 from app.schemas import (
     HealthResponse,
     JobInput,
@@ -43,9 +44,30 @@ def create_default_scorer() -> SemanticScorer:
     )
 
 
-def create_app(scorer: SemanticScorer | None = None) -> FastAPI:
+def _apply_default_profile(
+    profile: ProfileInput,
+    default_experiences: list[str],
+    default_negatives: list[str],
+) -> ProfileInput:
+    experiences = profile.experiences if profile.experiences else list(default_experiences)
+    negatives = profile.negatives if profile.negatives else list(default_negatives)
+    if experiences is profile.experiences and negatives is profile.negatives:
+        return profile
+    return profile.model_copy(update={"experiences": experiences, "negatives": negatives})
+
+
+def create_app(
+    scorer: SemanticScorer | None = None,
+    default_profile_path: str | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     active_scorer = scorer if scorer is not None else create_default_scorer()
+    profile_path = (
+        default_profile_path
+        if default_profile_path is not None
+        else os.getenv("DEFAULT_PROFILE_PATH")
+    )
+    default_experiences, default_negatives = load_default_profile(profile_path)
     started_at = time.monotonic()
 
     @asynccontextmanager
@@ -75,7 +97,12 @@ def create_app(scorer: SemanticScorer | None = None) -> FastAPI:
 
     @application.post("/score", response_model=ScoreResponse)
     def score_jobs(payload: ScoreRequest) -> ScoreResponse:
-        return active_scorer.score_batch(payload.jobs, payload.profile)
+        profile = _apply_default_profile(
+            payload.profile,
+            default_experiences,
+            default_negatives,
+        )
+        return active_scorer.score_batch(payload.jobs, profile)
 
     @application.post("/test-pair", response_model=JobScoreResult)
     def test_pair(payload: TestPairRequest) -> JobScoreResult:
@@ -89,17 +116,21 @@ def create_app(scorer: SemanticScorer | None = None) -> FastAPI:
             skills=payload.skills,
             screeningQuestions=payload.screeningQuestions,
         )
-        profile = ProfileInput(
-            experiences=experiences,
-            negatives=payload.negatives,
-            threshold=payload.threshold,
-            negativePenaltyWeight=payload.negativePenaltyWeight,
-            negativeTrigger=payload.negativeTrigger,
-            stage1Floor=payload.stage1Floor,
-            rerankerLogitShift=payload.rerankerLogitShift,
-            skillBonusWeight=payload.skillBonusWeight,
-            enableReranker=payload.enableReranker,
-            topK=payload.topK,
+        profile = _apply_default_profile(
+            ProfileInput(
+                experiences=experiences,
+                negatives=payload.negatives,
+                threshold=payload.threshold,
+                negativePenaltyWeight=payload.negativePenaltyWeight,
+                negativeTrigger=payload.negativeTrigger,
+                stage1Floor=payload.stage1Floor,
+                rerankerLogitShift=payload.rerankerLogitShift,
+                skillBonusWeight=payload.skillBonusWeight,
+                enableReranker=payload.enableReranker,
+                topK=payload.topK,
+            ),
+            default_experiences,
+            default_negatives,
         )
         return active_scorer.score_batch([job], profile).results[0]
 
