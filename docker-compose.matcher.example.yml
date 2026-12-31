@@ -1,0 +1,48 @@
+# Example Docker Compose configuration combining Chromium (Upwork Feed Radar)
+# with the private Python semantic matcher sidecar (`jex-matcher`).
+#
+# Option 1 (default below — recommended): Shared Compose bridge network.
+#   Extension calls: http://matcher:8787/score
+#   Requires "http://matcher/*" in extension/manifest.json optional_host_permissions.
+#
+# Option 2 (alternative): Shared network namespace with Chromium.
+#   Add `network_mode: "service:chromium"` to `matcher` (and `depends_on: [chromium]`).
+#   Extension calls: http://127.0.0.1:8787/score (already permitted in manifest.json).
+
+services:
+  chromium:
+    image: lscr.io/linuxserver/chromium:latest
+    container_name: chromium
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      - TZ=Asia/Jakarta
+      - CUSTOM_USER=admin
+      - PASSWORD=<your-password>
+      - PIXELFLUX_WAYLAND=false
+    volumes:
+      - ./config:/config
+      - ./Jex/extension:/extension:ro
+    ports:
+      - "12345:3000"
+    shm_size: "1gb"
+    restart: unless-stopped
+
+  matcher:
+    build: ./Jex/matcher
+    container_name: jex-matcher
+    environment:
+      - OMP_NUM_THREADS=2
+      - ONNX_INTRA_OP_NUM_THREADS=2
+      - FASTEMBED_CACHE_PATH=/cache
+      - BI_ENCODER_MODEL=BAAI/bge-small-en-v1.5
+      - RERANKER_MODEL=Xenova/ms-marco-MiniLM-L-6-v2
+      # Optional VPS-mounted default profile fallback (request cards override these):
+      # - DEFAULT_PROFILE_PATH=/config/profile.json
+    volumes:
+      - ./matcher-cache:/cache
+      # Optional default profile mount:
+      # - ./profile.json:/config/profile.json:ro
+    mem_limit: 2g
+    # No `ports:` — stays private inside Docker's internal network.
+    restart: unless-stopped
