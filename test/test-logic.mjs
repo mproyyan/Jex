@@ -519,4 +519,34 @@ assert.equal(sSupa.supabaseLogRuns, false);
 assert.equal(mergeSettings({ supabaseUploadScope: 'filtered_only' }).supabaseUploadScope, 'filtered_only');
 assert.equal(mergeSettings({ supabaseUploadScope: 'invalid' }).supabaseUploadScope, 'all_new');
 
+// Semantic matcher & matched Telegram bot settings
+assert.equal(DEFAULT_SETTINGS.telegramMatchedBotToken, '');
+assert.equal(DEFAULT_SETTINGS.telegramMatchedChatId, '');
+assert.equal(DEFAULT_SETTINGS.semanticEnabled, false);
+assert.equal(DEFAULT_SETTINGS.semanticEndpoint, 'http://matcher:8787');
+assert.equal(DEFAULT_SETTINGS.semanticThreshold, 0.70);
+assert.equal(DEFAULT_SETTINGS.semanticFailOpen, true);
+
+const sSem = mergeSettings({
+  telegramMatchedBotToken: '  123:ABC  ',
+  telegramMatchedChatId: '  -100999  ',
+  semanticEnabled: 1,
+  semanticEndpoint: '  http://127.0.0.1:8787  ',
+  semanticThreshold: 0.99,
+  semanticExperiences: '  Built Laravel store\nBuilt Go API  ',
+  semanticNegatives: '  Figma mockups  ',
+  semanticFailOpen: false
+});
+assert.equal(sSem.telegramMatchedBotToken, '123:ABC');
+assert.equal(sSem.telegramMatchedChatId, '-100999');
+assert.equal(sSem.semanticEnabled, true);
+assert.equal(sSem.semanticEndpoint, 'http://127.0.0.1:8787');
+assert.equal(sSem.semanticThreshold, 0.95);
+assert.equal(sSem.semanticExperiences, 'Built Laravel store\nBuilt Go API');
+assert.equal(sSem.semanticNegatives, 'Figma mockups');
+assert.equal(sSem.semanticFailOpen, false);
+
+assert.equal(mergeSettings({ semanticThreshold: 0.01 }).semanticThreshold, 0.10);
+assert.equal(mergeSettings({ semanticThreshold: 'abc' }).semanticThreshold, 0.70);
+
 console.log('ALL logic tests passed!');

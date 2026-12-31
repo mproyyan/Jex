@@ -310,9 +310,17 @@ export const DEFAULT_SETTINGS = {
   notifySound: true,
   telegramBotToken: '',
   telegramChatId: '',
+  telegramMatchedBotToken: '',
+  telegramMatchedChatId: '',
   telegramLogBotToken: '',
   telegramLogChatId: '',
   webhookUrl: '',
+  semanticEnabled: false,
+  semanticEndpoint: 'http://matcher:8787',
+  semanticThreshold: 0.70,
+  semanticExperiences: '',
+  semanticNegatives: '',
+  semanticFailOpen: true,
   supabaseEnabled: false,
   supabaseIngestUrl: '',
   supabaseIngestKey: '',
@@ -418,9 +426,20 @@ export function mergeSettings(partial) {
   merged.notifySound = Boolean(merged.notifySound);
   merged.telegramBotToken = String(merged.telegramBotToken || '').trim();
   merged.telegramChatId = String(merged.telegramChatId || '').trim();
+  merged.telegramMatchedBotToken = String(merged.telegramMatchedBotToken || '').trim();
+  merged.telegramMatchedChatId = String(merged.telegramMatchedChatId || '').trim();
   merged.telegramLogBotToken = String(merged.telegramLogBotToken || '').trim();
   merged.telegramLogChatId = String(merged.telegramLogChatId || '').trim();
   merged.webhookUrl = String(merged.webhookUrl || '').trim();
+  merged.semanticEnabled = Boolean(merged.semanticEnabled);
+  merged.semanticEndpoint = String(merged.semanticEndpoint || '').trim() || DEFAULT_SETTINGS.semanticEndpoint;
+  const semThreshold = Number(merged.semanticThreshold);
+  merged.semanticThreshold = Number.isFinite(semThreshold)
+    ? Math.min(0.95, Math.max(0.10, semThreshold))
+    : DEFAULT_SETTINGS.semanticThreshold;
+  merged.semanticExperiences = String(merged.semanticExperiences || '').trim();
+  merged.semanticNegatives = String(merged.semanticNegatives || '').trim();
+  merged.semanticFailOpen = Boolean(merged.semanticFailOpen);
   merged.supabaseEnabled = Boolean(merged.supabaseEnabled);
   merged.supabaseIngestUrl = String(merged.supabaseIngestUrl || '').trim();
   merged.supabaseIngestKey = String(merged.supabaseIngestKey || '').trim();
