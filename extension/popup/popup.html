@@ -184,6 +184,20 @@
             <div class="divider"></div>
 
             <label class="field">
+              <span>Telegram Bot Token — Matched Job (&gt;= 70%, opsional)</span>
+              <input id="telegramMatchedBotToken" type="password" placeholder="123456:ABC-DEF..." autocomplete="off">
+            </label>
+            <div class="row-end-btn">
+              <label class="field flex-1">
+                <span>Telegram Chat ID — Matched Job</span>
+                <input id="telegramMatchedChatId" type="text" placeholder="mis: 987654321">
+              </label>
+              <button id="testTelegramMatchedBtn" class="btn btn-tertiary btn-xs mt-auto" type="button">Test Bot Matched</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <label class="field">
               <span>Telegram Bot Token — Log / Sistem (opsional)</span>
               <input id="telegramLogBotToken" type="password" placeholder="123456:ABC-DEF..." autocomplete="off">
             </label>
@@ -203,6 +217,72 @@
                 <input id="webhookUrl" type="url" placeholder="https://discord.com/api/webhooks/...">
               </label>
               <button id="testWebhookBtn" class="btn btn-tertiary btn-xs mt-auto" type="button">Test Webhook</button>
+            </div>
+          </fieldset>
+
+          <fieldset class="card-group">
+            <legend>Semantic Matcher (Lokal)</legend>
+            <label class="field checkbox-inline">
+              <input id="semanticEnabled" type="checkbox">
+              <span>Aktifkan Semantic Matcher (Lokal)</span>
+            </label>
+
+            <div id="semanticFields" class="supabase-fields hidden">
+              <label class="field">
+                <span>Endpoint Matcher</span>
+                <input id="semanticEndpoint" type="url" placeholder="http://matcher:8787">
+              </label>
+
+              <label class="field">
+                <div class="field-header">
+                  <span>Minimum Score Match</span>
+                  <strong id="semanticThresholdValue">70%</strong>
+                </div>
+                <input id="semanticThreshold" type="range" min="10" max="95" step="5" value="70">
+              </label>
+
+              <label class="field checkbox-inline">
+                <input id="semanticFailOpen" type="checkbox">
+                <span>Fail-open (kirim ke Bot Reguler jika matcher tidak aktif)</span>
+              </label>
+
+              <label class="field">
+                <div class="field-header">
+                  <span>Experience Cards (1 per baris)</span>
+                  <span id="semanticExpCount" class="count-pill">0 kartu</span>
+                </div>
+                <textarea id="semanticExperiences" class="card-textarea" rows="4" placeholder="Tempel experience cards (1 baris per kartu)..."></textarea>
+              </label>
+
+              <label class="field">
+                <div class="field-header">
+                  <span>Avoid / Negative Cards (1 per baris)</span>
+                  <span id="semanticNegCount" class="count-pill">0 kartu</span>
+                </div>
+                <textarea id="semanticNegatives" class="card-textarea" rows="3" placeholder="Jenis job yang ingin dihindari (1 baris per kartu)..."></textarea>
+              </label>
+
+              <div class="row-actions">
+                <button id="testSemanticBtn" class="btn btn-tertiary btn-xs" type="button">Test Koneksi</button>
+              </div>
+
+              <details class="test-match-box">
+                <summary>Test Match Sandbox</summary>
+                <div class="test-match-fields">
+                  <label class="field">
+                    <span>Judul Job Contoh</span>
+                    <input id="testMatchTitle" type="text" placeholder="mis: Website for selling my glasses brand">
+                  </label>
+                  <label class="field">
+                    <span>Deskripsi Singkat</span>
+                    <textarea id="testMatchDesc" class="card-textarea" rows="2" placeholder="Deskripsi singkat job contoh..."></textarea>
+                  </label>
+                  <div class="row-actions">
+                    <button id="testMatchBtn" class="btn btn-secondary btn-xs" type="button">Test Match</button>
+                  </div>
+                  <div id="testMatchResult" class="sync-meta hidden"></div>
+                </div>
+              </details>
             </div>
           </fieldset>
 
