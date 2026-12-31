@@ -77,6 +77,10 @@ const els = {
   semanticThreshold: document.getElementById('semanticThreshold'),
   semanticThresholdValue: document.getElementById('semanticThresholdValue'),
   semanticFailOpen: document.getElementById('semanticFailOpen'),
+  semanticRequirePaymentVerified: document.getElementById('semanticRequirePaymentVerified'),
+  semanticRequireClientReview: document.getElementById('semanticRequireClientReview'),
+  semanticRequireClientSpent: document.getElementById('semanticRequireClientSpent'),
+  semanticRequireClientHireRate: document.getElementById('semanticRequireClientHireRate'),
   semanticExperiences: document.getElementById('semanticExperiences'),
   semanticExpCount: document.getElementById('semanticExpCount'),
   semanticNegatives: document.getElementById('semanticNegatives'),
@@ -363,6 +367,10 @@ function populateSettingsForm(settings) {
   const semPct = Math.round((Number(settings.semanticThreshold) || 0.70) * 100);
   els.semanticThreshold.value = String(Math.min(95, Math.max(10, semPct)));
   els.semanticFailOpen.checked = settings.semanticFailOpen !== false;
+  els.semanticRequirePaymentVerified.checked = settings.semanticRequirePaymentVerified !== false;
+  els.semanticRequireClientReview.checked = settings.semanticRequireClientReview !== false;
+  els.semanticRequireClientSpent.checked = settings.semanticRequireClientSpent !== false;
+  els.semanticRequireClientHireRate.checked = settings.semanticRequireClientHireRate !== false;
   els.semanticExperiences.value = settings.semanticExperiences || '';
   els.semanticNegatives.value = settings.semanticNegatives || '';
   updateSemanticCounters();
@@ -421,6 +429,10 @@ function readSettingsForm() {
     semanticEndpoint: els.semanticEndpoint.value.trim() || 'http://matcher:8787',
     semanticThreshold: (Number.parseInt(els.semanticThreshold.value, 10) || 70) / 100,
     semanticFailOpen: els.semanticFailOpen.checked,
+    semanticRequirePaymentVerified: els.semanticRequirePaymentVerified.checked,
+    semanticRequireClientReview: els.semanticRequireClientReview.checked,
+    semanticRequireClientSpent: els.semanticRequireClientSpent.checked,
+    semanticRequireClientHireRate: els.semanticRequireClientHireRate.checked,
     semanticExperiences: els.semanticExperiences.value.trim(),
     semanticNegatives: els.semanticNegatives.value.trim(),
     supabaseEnabled: els.supabaseEnabled.checked,

@@ -246,6 +246,28 @@
                 <span>Fail-open (kirim ke Bot Reguler jika matcher tidak aktif)</span>
               </label>
 
+              <div class="field">
+                <span>Pre-filter sebelum Matcher:</span>
+                <div class="row-2">
+                  <label class="field checkbox-inline">
+                    <input id="semanticRequirePaymentVerified" type="checkbox">
+                    <span>Payment Verified saja</span>
+                  </label>
+                  <label class="field checkbox-inline">
+                    <input id="semanticRequireClientReview" type="checkbox">
+                    <span>Client punya review</span>
+                  </label>
+                  <label class="field checkbox-inline">
+                    <input id="semanticRequireClientSpent" type="checkbox">
+                    <span>Client punya total spent</span>
+                  </label>
+                  <label class="field checkbox-inline">
+                    <input id="semanticRequireClientHireRate" type="checkbox">
+                    <span>Client punya hire rate</span>
+                  </label>
+                </div>
+              </div>
+
               <label class="field">
                 <div class="field-header">
                   <span>Experience Cards (1 per baris)</span>
